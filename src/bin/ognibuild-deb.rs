@@ -73,7 +73,7 @@ pub fn main() -> Result<(), i32> {
         args.build_changelog_entry.as_deref(),
         &subpath,
         source_date_epoch,
-        args.gbp_dch,
+        Some(args.gbp_dch),
         None,
         None,
         None,
@@ -105,6 +105,10 @@ pub fn main() -> Result<(), i32> {
         }
         Err(BuildOnceError::Changelog(e)) => {
             log::error!("Error: {}", e);
+            return Err(1);
+        }
+        Err(BuildOnceError::Other(e)) => {
+            log::error!("build failed: {}", e);
             return Err(1);
         }
     }

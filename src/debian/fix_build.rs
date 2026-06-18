@@ -142,7 +142,8 @@ pub enum IterateBuildError {
 /// * `apt_repository` - Optional URL of an APT repository to use
 /// * `apt_repository_key` - Optional GPG key for the APT repository
 /// * `extra_repositories` - Optional additional APT repositories to use
-/// * `run_gbp_dch` - Whether to run git-buildpackage's dch command
+/// * `run_gbp_dch` - Whether to run git-buildpackage's dch command. `Some(true)`
+///   requires it, `None` runs it best-effort and `Some(false)` skips it.
 ///
 /// # Returns
 /// * `Ok(BuildOnceResult)` if the build succeeded
@@ -161,7 +162,7 @@ pub fn build_incrementally(
     apt_repository: Option<&str>,
     apt_repository_key: Option<&str>,
     extra_repositories: Option<Vec<&str>>,
-    run_gbp_dch: bool,
+    run_gbp_dch: Option<bool>,
 ) -> Result<BuildOnceResult, IterateBuildError> {
     let mut fixed_errors: Vec<(Box<dyn Problem>, Phase)> = vec![];
     log::info!("Using fixers: {:?}", fixers);
@@ -209,6 +210,9 @@ pub fn build_incrementally(
             }
             Err(BuildOnceError::Changelog(e)) => {
                 return Err(IterateBuildError::Changelog(e));
+            }
+            Err(BuildOnceError::Other(e)) => {
+                return Err(IterateBuildError::Other(e.into()));
             }
             Err(BuildOnceError::Detailed { phase, error, .. }) => {
                 if phase.is_none() {
@@ -323,7 +327,7 @@ mod tests {
             None,
             None,
             None,
-            false,
+            Some(false),
         );
         match result {
             Err(IterateBuildError::Unidentified { lines, .. }) => {
@@ -361,7 +365,7 @@ mod tests {
             None,
             None,
             None,
-            false,
+            Some(false),
         );
         match result {
             Err(IterateBuildError::Changelog(e)) => {
