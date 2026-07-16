@@ -869,6 +869,48 @@ impl BuildSystem for SetupPy {
                 }
             }
 
+            // PEP 735 dependency groups. Group names have no defined meaning, so
+            // the conventional test group is treated as test dependencies (which
+            // packaging runs at build time) and everything else as development
+            // dependencies. include-group references are followed one level; a
+            // deeper chain is left for whoever needs it.
+            if let Some(groups) = pyproject_toml.dependency_groups.as_ref() {
+                for (name, specifiers) in groups.iter() {
+                    let category = if name == "test" || name == "tests" {
+                        DependencyCategory::Test
+                    } else {
+                        DependencyCategory::Dev
+                    };
+                    for specifier in specifiers {
+                        match specifier {
+                            pyproject_toml::DependencyGroupSpecifier::String(req) => {
+                                ret.push((
+                                    category.clone(),
+                                    Box::new(PythonPackageDependency::from(req.clone())),
+                                ));
+                            }
+                            pyproject_toml::DependencyGroupSpecifier::Table { include_group } => {
+                                if let Some(included) = groups.get(include_group) {
+                                    for specifier in included {
+                                        if let pyproject_toml::DependencyGroupSpecifier::String(
+                                            req,
+                                        ) = specifier
+                                        {
+                                            ret.push((
+                                                category.clone(),
+                                                Box::new(PythonPackageDependency::from(
+                                                    req.clone(),
+                                                )),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if let Some(requires_python) = pyproject_toml
                 .project
                 .as_ref()
@@ -985,6 +1027,62 @@ mod tests {
     fn setuptools_available() -> bool {
         pyo3::Python::initialize();
         Python::attach(|py| py.import("setuptools").is_ok())
+    }
+
+    #[test]
+    fn test_dependency_groups() {
+        pyo3::Python::initialize();
+
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+        fs::write(
+            path.join("pyproject.toml"),
+            r#"
+[project]
+name = "example"
+version = "1.0"
+
+[dependency-groups]
+tests = ["pytest", "coverage"]
+docs = ["sphinx"]
+all-tests = [{include-group = "tests"}]
+"#,
+        )
+        .unwrap();
+
+        let setup_py = SetupPy::new(path);
+        let session = crate::session::plain::PlainSession::new();
+        let deps = setup_py.get_declared_dependencies(&session, None).unwrap();
+
+        let packages = |cat: &DependencyCategory| {
+            let mut names: Vec<String> = deps
+                .iter()
+                .filter(|(c, _)| c == cat)
+                .filter_map(|(_, d)| {
+                    d.as_any()
+                        .downcast_ref::<PythonPackageDependency>()
+                        .map(|p| p.package())
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        // The conventional test group lands as test dependencies. Other groups
+        // are development dependencies, including one that pulls the test group
+        // in via include-group -- its deps are categorised by the including
+        // group, so they follow it rather than becoming test dependencies.
+        assert_eq!(
+            packages(&DependencyCategory::Test),
+            vec!["coverage".to_string(), "pytest".to_string()]
+        );
+        assert_eq!(
+            packages(&DependencyCategory::Dev),
+            vec![
+                "coverage".to_string(),
+                "pytest".to_string(),
+                "sphinx".to_string()
+            ]
+        );
     }
 
     #[test]
