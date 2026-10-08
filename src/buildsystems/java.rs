@@ -111,7 +111,8 @@ impl BuildSystem for Gradle {
         target_directory: &std::path::Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
-        let dc = crate::dist_catcher::DistCatcher::new(vec![session.external_path(Path::new("."))]);
+        let dc =
+            crate::dist_catcher::DistCatcher::new(vec![session.external_path(Path::new("."))])?;
         self.run(session, installer, "distTar", [].to_vec())?;
         Ok(dc.copy_single(target_directory)?.unwrap())
     }
