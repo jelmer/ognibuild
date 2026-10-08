@@ -216,7 +216,7 @@ impl BuildSystem for DistZilla {
         quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
         self.setup(installer)?;
-        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")));
+        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")))?;
         if self.dist_inkt_class.is_some() {
             session
                 .command(vec![guaranteed_which(session, installer, "distinkt-dist")
@@ -412,13 +412,13 @@ impl BuildSystem for PerlBuildTiny {
         quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
         self.setup(session, None)?;
-        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")));
+        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")))?;
         if self.minilla {
             // minil seems to return 0 even if it didn't produce a tarball :(
             crate::analyze::run_detecting_problems(
                 session,
                 vec!["minil", "dist"],
-                Some(&|_, _| dc.find_files().is_none()),
+                Some(&|status, _| status.success() && dc.find_files().is_some()),
                 quiet,
                 None,
                 None,
