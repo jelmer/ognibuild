@@ -325,8 +325,84 @@ impl Dependency for CargoCrateDependency {
         "cargo-crate"
     }
 
-    fn present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
-        todo!()
+    fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
+        // Debian's librust-*-dev packages install crates into this local registry.
+        let registry = "/usr/share/cargo/registry";
+        if !session.exists(std::path::Path::new(registry)) {
+            return Ok(false);
+        }
+        let version: Vec<String> = self
+            .api_version
+            .iter()
+            .map(|v| format!("^{}", v))
+            .chain(self.minimum_version.iter().map(|v| format!(">={}", v)))
+            .collect();
+        let mut dependency = toml::Table::new();
+        dependency.insert(
+            "version".to_string(),
+            if version.is_empty() {
+                "*".to_string()
+            } else {
+                version.join(", ")
+            }
+            .into(),
+        );
+        if let Some(features) = &self.features {
+            dependency.insert("features".to_string(), features.clone().into());
+        }
+        let mut manifest = toml::toml! {
+            [package]
+            name = "ognibuild-probe"
+            version = "0.0.0"
+
+            [lib]
+            path = "lib.rs"
+        };
+        manifest.insert(
+            "dependencies".to_string(),
+            toml::Table::from_iter([(self.name.clone(), dependency.into())]).into(),
+        );
+
+        let output = session.check_output(vec!["mktemp", "-d"], None, None, None)?;
+        let dir = String::from_utf8(output).map_err(|e| crate::dependency::Error::Command {
+            command: "mktemp".to_string(),
+            message: e.to_string(),
+        })?;
+        let dir = std::path::PathBuf::from(dir.trim_end());
+        let directory = format!(
+            "source.local-registry.directory={}",
+            toml::Value::from(registry)
+        );
+        let status = std::fs::write(
+            session.external_path(&dir.join("Cargo.toml")),
+            toml::to_string(&manifest).expect("a table of strings serializes"),
+        )
+        .map_err(crate::session::Error::from)
+        .and_then(|()| {
+            session
+                .command(vec![
+                    "cargo",
+                    "--config",
+                    "source.crates-io.replace-with=\"local-registry\"",
+                    "--config",
+                    &directory,
+                    "generate-lockfile",
+                    "--offline",
+                ])
+                .cwd(&dir)
+                .env(std::collections::HashMap::from([(
+                    "CARGO_HOME".to_string(),
+                    dir.join("cargo-home")
+                        .to_str()
+                        .expect("mktemp output is UTF-8")
+                        .to_string(),
+                )]))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .run()
+        });
+        session.rmtree(&dir)?;
+        Ok(status?.success())
     }
 
     fn project_present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
