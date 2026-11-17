@@ -175,8 +175,7 @@ impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
             vec!["r-base-core".to_string()]
         } else {
             let paths = description_paths(&self.0.name);
-            apt.get_packages_for_paths(paths.iter().map(|p| p.as_str()).collect(), false, false)
-                .unwrap()
+            apt.get_packages_for_paths(paths.iter().map(|p| p.as_str()).collect(), false, false)?
         };
 
         if names.is_empty() {

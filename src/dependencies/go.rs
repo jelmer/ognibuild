@@ -230,10 +230,9 @@ impl crate::dependencies::debian::IntoDebianDependency for GoPackageDependency {
                 true,
                 false,
             )
-            .unwrap()
         };
 
-        let names = find(&self.package);
+        let names = find(&self.package)?;
         if !names.is_empty() {
             return Ok(Some(
                 names.iter().map(|n| DebianDependency::new(n)).collect(),
@@ -247,7 +246,7 @@ impl crate::dependencies::debian::IntoDebianDependency for GoPackageDependency {
             return Ok(None);
         };
         let min_version = format!("{}~", major).parse().unwrap();
-        let names = find(&format!("{}{}", module, subpackage));
+        let names = find(&format!("{}{}", module, subpackage))?;
         if names.is_empty() {
             return Ok(None);
         }
