@@ -41,6 +41,36 @@ fn canonicalize_existing_prefix(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// Whether `command` names an existing file, either as a path relative to
+/// `cwd` or in one of the directories of `path`.
+fn command_exists(command: &str, cwd: &std::path::Path, path: Option<&std::ffi::OsStr>) -> bool {
+    if command.contains('/') {
+        return cwd.join(command).is_file();
+    }
+    path.is_some_and(|path| {
+        std::env::split_paths(path).any(|dir| cwd.join(dir).join(command).is_file())
+    })
+}
+
+/// Spawn also fails with `NotFound` when `cwd` is missing, or when the
+/// command exists but its interpreter does not. Neither is a missing binary.
+fn spawn_error(
+    command: &str,
+    cwd: &std::path::Path,
+    env: Option<&std::collections::HashMap<String, String>>,
+    e: std::io::Error,
+) -> Error {
+    let path = env
+        .and_then(|env| env.get("PATH"))
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"));
+    if cwd.is_dir() && !command_exists(command, cwd, path.as_deref()) {
+        Error::from_spawn(command, e)
+    } else {
+        Error::IoError(e)
+    }
+}
+
 impl PlainSession {
     /// Create a new PlainSession.
     ///
@@ -113,7 +143,7 @@ impl Session for PlainSession {
 
         cmd = cmd.current_dir(cwd.unwrap_or(self.0.as_path()));
 
-        if let Some(env) = env {
+        if let Some(env) = &env {
             cmd = cmd.envs(env);
         }
 
@@ -127,7 +157,12 @@ impl Session for PlainSession {
                     Err(Error::CalledProcessError(output.status))
                 }
             }
-            Err(e) => Err(Error::IoError(e)),
+            Err(e) => Err(spawn_error(
+                argv[0],
+                cwd.unwrap_or(self.0.as_path()),
+                env.as_ref(),
+                e,
+            )),
         }
     }
 
@@ -148,7 +183,7 @@ impl Session for PlainSession {
 
         cmd = cmd.current_dir(cwd.unwrap_or(self.0.as_path()));
 
-        if let Some(env) = env {
+        if let Some(env) = &env {
             cmd = cmd.envs(env);
         }
 
@@ -162,7 +197,12 @@ impl Session for PlainSession {
                     Err(Error::CalledProcessError(status))
                 }
             }
-            Err(e) => Err(Error::IoError(e)),
+            Err(e) => Err(spawn_error(
+                argv[0],
+                cwd.unwrap_or(self.0.as_path()),
+                env.as_ref(),
+                e,
+            )),
         }
     }
 
@@ -199,13 +239,13 @@ impl Session for PlainSession {
             .stderr(stderr.unwrap_or(std::process::Stdio::inherit()));
 
         let cwd = cwd.map_or_else(|| self.0.clone(), |p| self.0.join(p));
-        cmd = cmd.current_dir(cwd);
+        cmd = cmd.current_dir(&cwd);
 
         if let Some(env) = env {
             cmd = cmd.envs(env);
         }
 
-        Ok(cmd.spawn()?)
+        cmd.spawn().map_err(|e| spawn_error(argv[0], &cwd, env, e))
     }
 
     fn is_temporary(&self) -> bool {
@@ -361,6 +401,86 @@ mod tests {
             other => panic!("expected IoError, got {:?}", other),
         }
         assert_eq!(session.pwd(), std::path::Path::new("/"));
+    }
+
+    #[test]
+    fn test_missing_binary() {
+        let session = PlainSession::new();
+        let missing = "ognibuild-test-no-such-binary";
+        for err in [
+            session
+                .check_output(vec![missing], None, None, None)
+                .unwrap_err(),
+            session
+                .check_call(vec![missing], None, None, None)
+                .unwrap_err(),
+            session.command(vec![missing]).run().unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, Error::MissingBinary { command, .. } if command == missing),
+                "expected MissingBinary, got {:?}",
+                err
+            );
+        }
+
+        let td = tempfile::tempdir().unwrap();
+        let cwd = td.path().join("does-not-exist");
+        for err in [
+            session
+                .check_output(vec!["true"], Some(&cwd), None, None)
+                .unwrap_err(),
+            session
+                .check_call(vec!["true"], Some(&cwd), None, None)
+                .unwrap_err(),
+            session.command(vec!["true"]).cwd(&cwd).run().unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, Error::IoError(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "expected IoError, got {:?}",
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn test_missing_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let session = PlainSession::new();
+        let td = tempfile::tempdir().unwrap();
+        let script = td.path().join("ognibuild-test-script");
+        std::fs::write(&script, "#!/ognibuild-test-no-such-interpreter\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = script.to_str().unwrap();
+        let env = std::collections::HashMap::from([(
+            "PATH".to_string(),
+            td.path().to_str().unwrap().to_string(),
+        )]);
+        for err in [
+            session
+                .check_output(vec![script], None, None, None)
+                .unwrap_err(),
+            session
+                .check_call(vec![script], None, None, None)
+                .unwrap_err(),
+            session.command(vec![script]).run().unwrap_err(),
+            session
+                .check_output(vec!["ognibuild-test-script"], None, None, Some(env.clone()))
+                .unwrap_err(),
+            session
+                .check_call(vec!["ognibuild-test-script"], None, None, Some(env.clone()))
+                .unwrap_err(),
+            session
+                .command(vec!["ognibuild-test-script"])
+                .env(env.clone())
+                .run()
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, Error::IoError(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "expected IoError, got {:?}",
+                err
+            );
+        }
     }
 
     #[test]

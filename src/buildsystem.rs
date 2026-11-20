@@ -85,18 +85,8 @@ impl From<crate::analyze::AnalyzedError> for Error {
 impl From<crate::session::Error> for Error {
     fn from(e: crate::session::Error) -> Self {
         match e {
-            crate::session::Error::CalledProcessError(e) => {
-                crate::analyze::AnalyzedError::Unidentified {
-                    retcode: e.code().unwrap(),
-                    lines: Vec::new(),
-                    secondary: None,
-                }
-                .into()
-            }
             crate::session::Error::IoError(e) => e.into(),
-            crate::session::Error::MissingBinary { source, .. } => source.into(),
-            crate::session::Error::SetupFailure(_, _) => unreachable!(),
-            crate::session::Error::ImageError(_) => unreachable!(),
+            e => crate::analyze::AnalyzedError::from(e).into(),
         }
     }
 }
@@ -1010,6 +1000,28 @@ mod tests {
             guaranteed_which(&session, &installer, "this-does-not-exist").unwrap_err(),
             InstallerError::UnknownDependencyFamily,
         ));
+    }
+
+    #[test]
+    fn test_missing_binary_is_missing_command() {
+        let session = PlainSession::new();
+        let err: Error = session
+            .command(vec!["ognibuild-test-no-such-binary"])
+            .check_call()
+            .unwrap_err()
+            .into();
+        let Error::Error(crate::analyze::AnalyzedError::Detailed { retcode, error }) = &err else {
+            panic!("expected a detailed error, got {:?}", err);
+        };
+        assert_eq!(*retcode, 127);
+        assert_eq!(
+            error
+                .as_any()
+                .downcast_ref::<buildlog_consultant::problems::common::MissingCommand>(),
+            Some(&buildlog_consultant::problems::common::MissingCommand {
+                command: "ognibuild-test-no-such-binary".to_string()
+            })
+        );
     }
 
     #[test]

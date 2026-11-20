@@ -100,14 +100,25 @@ fn pytest_fixture_to_plugin(fixture: &str) -> Option<&str> {
 /// # Returns
 /// A list of (plugin_name, version) pairs if available
 fn pytest_plugins(session: &dyn Session) -> Option<Vec<(String, String)>> {
-    let output = match session
-        .command(vec!["pytest", "--version"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-    {
-        Ok(output) => output,
-        Err(crate::session::Error::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+    // A failing `pytest --version`, such as from a broken conftest.py, is
+    // parsed like a successful one.
+    let lines = match crate::analyze::run_detecting_problems(
+        session,
+        vec!["pytest", "--version"],
+        Some(&|_, _| true),
+        true,
+        None,
+        None,
+        None,
+        None,
+    ) {
+        Ok(lines) => lines,
+        Err(crate::analyze::AnalyzedError::Detailed { error, .. })
+            if error
+                .as_any()
+                .downcast_ref::<buildlog_consultant::problems::common::MissingCommand>()
+                .is_some_and(|p| p.command == "pytest") =>
+        {
             // pytest is not installed
             return None;
         }
@@ -116,7 +127,7 @@ fn pytest_plugins(session: &dyn Session) -> Option<Vec<(String, String)>> {
             panic!("Failed to run pytest: {:?}", e);
         }
     };
-    for line in String::from_utf8(output.stdout).unwrap().lines() {
+    for line in lines {
         if let Some(rest) = line.strip_prefix("plugins: ") {
             return Some(
                 rest.split(',')
