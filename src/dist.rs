@@ -68,7 +68,7 @@ pub fn dist(
     // TODO(jelmer): use scan_buildsystems to also look in subdirectories
     let buildsystems = detect_buildsystems(export_directory);
     let scope = auto_installation_scope(session);
-    let installer = auto_installer(session, scope, None);
+    let installer = auto_installer(session, scope, None)?;
     let fixers = dist_fixers(session, installer.as_ref(), scope);
 
     // Some things want to write to the user's home directory, e.g. pip caches in ~/.cache

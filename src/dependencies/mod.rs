@@ -2447,7 +2447,7 @@ impl Dependency for X11Dependency {
 
     fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         // Does the X binary exist?
-        Ok(crate::session::which(session, "X").is_some())
+        Ok(crate::session::which(session, "X")?.is_some())
     }
 
     fn project_present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
