@@ -32,10 +32,9 @@ fn targeted_python_versions(tree: &dyn Tree, subpath: &Path) -> Vec<String> {
         return vec![];
     };
 
-    let targeted = vec![];
+    let mut targeted = vec![];
     for entry in all.entries() {
         for relation in entry.relations() {
-            let mut targeted = vec![];
             let Some(name) = relation.try_name() else {
                 continue;
             };
