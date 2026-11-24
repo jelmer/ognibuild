@@ -11,7 +11,7 @@ use std::io::Write;
 use std::sync::mpsc;
 use tokio::sync::oneshot;
 
-type Reply = oneshot::Sender<Result<Option<Vec<String>>, String>>;
+type Reply = oneshot::Sender<Result<Option<Vec<String>>, (StatusCode, String)>>;
 
 async fn resolve_apt(
     State(queue): State<mpsc::Sender<(String, serde_json::Value, Reply)>>,
@@ -31,7 +31,7 @@ async fn resolve_apt(
             }),
         )
             .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err((status, e)) => (status, e).into_response(),
     }
 }
 
@@ -104,16 +104,15 @@ fn main() -> Result<(), i8> {
     let server = rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
     // The session cannot leave this thread, so requests are resolved here, outside the runtime.
     for (family, details, reply) in jobs {
-        let deps = dependency_from_json(&family, details).map(|dep| {
-            dep.map(|dep| {
-                dependency_to_possible_deb_dependencies(&apt_mgr, dep.as_ref())
-                    .iter()
-                    .map(|dep| dep.relation_string())
-                    .collect()
-            })
-        });
+        let deps = match dependency_from_json(&family, details) {
+            Err(e) => Err((StatusCode::BAD_REQUEST, e.to_string())),
+            Ok(None) => Ok(None),
+            Ok(Some(dep)) => dependency_to_possible_deb_dependencies(&apt_mgr, dep.as_ref())
+                .map(|deps| Some(deps.iter().map(|dep| dep.relation_string()).collect()))
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+        };
         // The client may have gone away; nothing is waiting for the answer then.
-        let _ = reply.send(deps.map_err(|e| e.to_string()));
+        let _ = reply.send(deps);
     }
     rt.block_on(server).unwrap();
     Ok(())
