@@ -22,14 +22,14 @@ use std::path::Path;
 ///
 /// # Returns
 /// A list of Python version strings that the package targets
-fn targeted_python_versions(tree: &dyn Tree, subpath: &Path) -> Vec<String> {
-    let f = tree.get_file(&subpath.join("debian/control")).unwrap();
-    let control = debian_control::Control::read(f).unwrap();
-    let source = control.source().unwrap();
+fn targeted_python_versions(tree: &dyn Tree, subpath: &Path) -> Result<Vec<String>, Error> {
+    let f = tree.get_file(&subpath.join("debian/control"))?;
+    let control = debian_control::Control::read(f).map_err(Error::ControlError)?;
+    let source = control.source().ok_or(Error::MissingSource)?;
     let all = if let Some(build_depends) = source.build_depends() {
         build_depends
     } else {
-        return vec![];
+        return Ok(vec![]);
     };
 
     let targeted = vec![];
@@ -50,7 +50,7 @@ fn targeted_python_versions(tree: &dyn Tree, subpath: &Path) -> Vec<String> {
             }
         }
     }
-    targeted
+    Ok(targeted)
 }
 
 /// Tie-breaker for Python dependencies based on targeted Python versions.
@@ -64,9 +64,9 @@ pub struct PythonTieBreaker {
 }
 
 impl PythonTieBreaker {
-    fn from_tree(tree: &dyn Tree, subpath: &Path) -> Self {
-        let targeted = targeted_python_versions(tree, subpath);
-        Self { targeted }
+    fn from_tree(tree: &dyn Tree, subpath: &Path) -> Result<Self, Error> {
+        let targeted = targeted_python_versions(tree, subpath)?;
+        Ok(Self { targeted })
     }
 }
 
@@ -533,7 +533,7 @@ where
         Box::new(PythonTieBreaker::from_tree(
             &packaging_context.tree,
             &packaging_context.subpath,
-        )),
+        )?),
         Box::new(build_dep_tie_breaker),
         #[cfg(feature = "udd")]
         Box::new(crate::debian::udd::PopconTieBreaker),
