@@ -13,16 +13,16 @@ use std::path::{Path, PathBuf};
 
 /// Get the current Debian build architecture.
 ///
-/// Uses dpkg-architecture to determine the build architecture.
+/// Uses dpkg to determine the build architecture.
 ///
 /// # Returns
 /// The build architecture string (e.g., "amd64")
 ///
 /// # Panics
-/// Panics if dpkg-architecture is not available or fails to run.
+/// Panics if dpkg is not available or fails to run.
 pub fn get_build_architecture() -> String {
-    std::process::Command::new("dpkg-architecture")
-        .arg("-qDEB_BUILD_ARCH")
+    std::process::Command::new("dpkg")
+        .arg("--print-architecture")
         .output()
         .map(|output| String::from_utf8(output.stdout).unwrap().trim().to_string())
         .unwrap()
@@ -635,7 +635,7 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[should_panic(expected = "No such file or directory")]
     fn test_get_build_architecture_panics_on_non_linux() {
-        // This test verifies that the function panics when dpkg-architecture isn't available
+        // This test verifies that the function panics when dpkg isn't available
         let _ = get_build_architecture();
     }
 
