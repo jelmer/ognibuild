@@ -82,6 +82,7 @@ pub fn builddeb_command(
 
     let mut args = vec![
         python_command(),
+        "-P".to_string(),
         "-m".to_string(),
         "breezy".to_string(),
         "builddeb".to_string(),
@@ -741,6 +742,7 @@ mod tests {
         );
         assert_eq!(command, vec![
             python_command(),
+            "-P".to_string(),
             "-m".to_string(),
             "breezy".to_string(),
             "builddeb".to_string(),
