@@ -178,6 +178,9 @@ pub fn build_incrementally(
             Ok(result) => {
                 return Ok(result);
             }
+            Err(BuildOnceError::IoError(e)) => {
+                return Err(IterateBuildError::Other(e.into()));
+            }
             Err(BuildOnceError::Unidentified {
                 stage: _,
                 phase,

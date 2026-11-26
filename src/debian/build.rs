@@ -225,6 +225,8 @@ pub enum BuildOnceError {
         /// The lines of the build log that matched the failure, if any.
         secondary: Option<Box<dyn buildlog_consultant::Match>>,
     },
+    /// The build log could not be read.
+    IoError(std::io::Error),
 }
 
 /// Result of a successful build attempt.
@@ -291,8 +293,9 @@ pub fn build_once(
             logf.sync_all().unwrap();
             logf.seek(std::io::SeekFrom::Start(0)).unwrap();
 
-            let sbuildlog =
-                SbuildLog::try_from(std::fs::File::open(&build_log_path).unwrap()).unwrap();
+            let sbuildlog = std::fs::File::open(&build_log_path)
+                .and_then(SbuildLog::try_from)
+                .map_err(BuildOnceError::IoError)?;
             let sbuild_failure = worker_failure_from_sbuild_log(&sbuildlog).unwrap_or_else(|e| {
                 log::warn!("Error analyzing sbuild log: {}", e);
                 SbuildFailure {

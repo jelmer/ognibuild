@@ -103,6 +103,10 @@ pub fn main() -> Result<(), i32> {
             log::info!("error: {:?}", error);
             return Err(1);
         }
+        Err(BuildOnceError::IoError(e)) => {
+            log::error!("unable to read build log: {}", e);
+            return Err(1);
+        }
     }
 
     Ok(())
