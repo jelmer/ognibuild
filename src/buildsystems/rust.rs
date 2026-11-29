@@ -9,6 +9,15 @@ use crate::dependencies::CargoCrateDependency;
 use crate::dependency::Dependency;
 use std::path::{Path, PathBuf};
 
+fn cargo_generate_unavailable(lines: &[String]) -> bool {
+    lines.iter().any(|line| {
+        matches!(
+            line.trim_end(),
+            "error: no such command: `generate`" | "error: no such subcommand: `generate`"
+        )
+    })
+}
+
 /// A Cargo package declaration from Cargo.toml.
 #[derive(serde::Deserialize, Debug)]
 #[allow(dead_code)]
@@ -217,13 +226,7 @@ impl BuildSystem for Cargo {
         {
             Ok(_) => {}
             Err(AnalyzedError::Unidentified { lines, .. })
-                if matches!(
-                    lines.first().map(String::as_str),
-                    Some(
-                        "error: no such subcommand: `generate`"
-                            | "error: no such command: `generate`"
-                    )
-                ) => {}
+                if cargo_generate_unavailable(&lines) => {}
             Err(e) => return Err(e.into()),
         }
         session
@@ -403,5 +406,21 @@ mod tests {
         cargo
             .build(&session, &crate::installer::NullInstaller::new())
             .unwrap();
+    }
+
+    #[test]
+    fn test_cargo_generate_unavailable() {
+        assert!(cargo_generate_unavailable(&[
+            "debian cargo wrapper: running subprocess".into(),
+            "error: no such command: `generate`".into(),
+            String::new(),
+            "help: view all installed commands with `cargo --list`".into(),
+        ]));
+        assert!(cargo_generate_unavailable(&[
+            "error: no such subcommand: `generate`".into(),
+        ]));
+        assert!(!cargo_generate_unavailable(&[
+            "error: failed to generate project".into(),
+        ]));
     }
 }
