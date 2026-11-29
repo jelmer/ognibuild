@@ -467,8 +467,11 @@ impl SetupPy {
                 return "python3".to_owned();
             }
         }
-        let path = self.path.join("setup.py");
-        let shebang_binary = crate::shebang::shebang_binary(&path).unwrap();
+        let shebang_binary = if self.has_setup_py {
+            crate::shebang::shebang_binary(&self.path.join("setup.py")).unwrap()
+        } else {
+            None
+        };
 
         shebang_binary.unwrap_or("python3".to_owned())
     }
@@ -670,8 +673,15 @@ impl BuildSystem for SetupPy {
         } else {
             // A PEP 517 build, with the build requirements installed by us.
             self.install_setup_requires(session, installer)?;
+            let interpreter = self.determine_interpreter();
             session
-                .command(vec!["python3", "-m", "build", "--wheel", "--no-isolation"])
+                .command(vec![
+                    &interpreter,
+                    "-m",
+                    "build",
+                    "--wheel",
+                    "--no-isolation",
+                ])
                 .run_detecting_problems()?;
             Ok(())
         }
@@ -699,9 +709,10 @@ impl BuildSystem for SetupPy {
             preargs.push("sdist");
             self.run_setup(session, installer, preargs)?;
         } else if self.pyproject.is_some() {
+            let interpreter = self.determine_interpreter();
             run_detecting_problems(
                 session,
-                vec!["python3", "-m", "build", "--sdist", "."],
+                vec![&interpreter, "-m", "build", "--sdist", "."],
                 None,
                 false,
                 None,
@@ -1011,6 +1022,7 @@ mod tests {
 
         let setup_py = SetupPy::new(path);
         assert!(!setup_py.has_setup_py);
+        assert_eq!(setup_py.determine_interpreter(), "python3");
 
         let session = crate::session::plain::PlainSession::new();
         let installer = crate::installer::NullInstaller::new();
