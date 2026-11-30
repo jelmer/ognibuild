@@ -265,7 +265,7 @@ pub fn contents_urls_from_repository<'a>(
                     // Only emit URLs for Contents files the Release actually
                     // lists. existing_names is keyed by the dist-relative path
                     // without a compression extension (e.g. "main/Contents-amd64").
-                    // Emit that extension-less URL: load_direct_url probes the
+                    // Emit that extension-less URL: each UrlLoader probes the
                     // .xz/.gz/"" variants itself and decompresses accordingly.
                     if !existing_names.contains_key(&f) {
                         return None;
@@ -337,144 +337,244 @@ pub fn unwrap<'a, R: Read + 'a>(f: R, ext: &str) -> Result<Box<dyn Read + 'a>, E
     }
 }
 
-/// Load a URL directly without caching.
-///
-/// # Arguments
-/// * `url` - URL to load
-///
-/// # Returns
-/// Reader for the URL contents
-pub fn load_direct_url(url: &url::Url) -> Result<Box<dyn Read>, Error> {
-    // Create a client with reasonable timeouts for downloading large APT Contents files
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(300)) // 5 minutes for large files
-        .connect_timeout(std::time::Duration::from_secs(30)) // 30 seconds to establish connection
-        .build()
-        .map_err(|e| Error::AptFileAccessError(format!("Failed to create HTTP client: {}", e)))?;
-
-    for ext in [".xz", ".gz", ""] {
-        let response = match client.get(url.to_string() + ext).send() {
-            Ok(response) => response,
-            Err(e) => {
-                log::debug!("Failed to fetch APT contents from {}{}: {}", url, ext, e);
-                return Err(Error::AptFileAccessError(format!(
-                    "Unable to access apt URL {}{}: {}",
-                    url, ext, e
-                )));
-            }
-        };
-        // A missing compressed variant comes back as a 404 response (not a
-        // transport error), so check the status before handing the body to the
-        // decompressor -- otherwise the error page is fed to gzip/xz and fails.
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            continue;
-        }
-        if !response.status().is_success() {
-            return Err(Error::AptFileAccessError(format!(
-                "Unable to access apt URL {}{}: HTTP {}",
-                url,
-                ext,
-                response.status()
-            )));
-        }
-        return unwrap(response, ext);
-    }
-    Err(Error::FileNotFoundError(format!("{} not found", url)))
-}
-
 /// Get the user cache directory for ognibuild APT Contents files.
 fn get_user_cache_dir() -> Option<PathBuf> {
     dirs::cache_dir().map(|d| d.join("ognibuild").join("apt-contents"))
 }
 
-/// Load a URL with caching in the specified directories.
-///
-/// # Arguments
-/// * `url` - URL to load
-/// * `cache_dirs` - Directories to check for cached content
-///
-/// # Returns
-/// Reader for the URL contents
-pub fn load_url_with_cache(url: &url::Url, cache_dirs: &[&Path]) -> Result<Box<dyn Read>, Error> {
-    // First check system cache directories
-    for cache_dir in cache_dirs {
-        match load_apt_cache_file(url, cache_dir) {
-            Ok(f) => return Ok(Box::new(f)),
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    return Err(e.into());
-                }
-            }
-        }
-    }
-
-    // Then check user cache directory
-    if let Some(user_cache_dir) = get_user_cache_dir() {
-        match load_apt_cache_file(url, &user_cache_dir) {
-            Ok(f) => {
-                log::debug!(
-                    "Found cached APT contents in user cache: {}",
-                    user_cache_dir.display()
-                );
-                return Ok(Box::new(f));
-            }
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::debug!("Error reading from user cache: {}", e);
-                }
-            }
-        }
-    }
-
-    // If not found in any cache, download and cache it
-    download_and_cache_url(url)
+/// Loads APT files by URL.
+pub trait UrlLoader {
+    /// Load the file at `url`.
+    ///
+    /// Returns `Error::FileNotFoundError` when this loader does not have it.
+    fn load_url(&self, url: &url::Url) -> Result<Box<dyn Read>, Error>;
 }
 
-/// Download a URL and cache it in the user cache directory.
-fn download_and_cache_url(url: &url::Url) -> Result<Box<dyn Read>, Error> {
-    // Download the file
-    let content = load_direct_url(url)?;
-
-    // Try to cache it in user directory
-    if let Some(user_cache_dir) = get_user_cache_dir() {
-        // Ensure cache directory exists
-        if let Err(e) = std::fs::create_dir_all(&user_cache_dir) {
-            log::debug!(
-                "Failed to create cache directory {}: {}",
-                user_cache_dir.display(),
-                e
-            );
-        } else {
-            // Read the content into memory so we can both cache and return it
-            let mut buffer = Vec::new();
-            let mut reader = content;
-            if let Err(e) = std::io::Read::read_to_end(&mut reader, &mut buffer) {
-                log::debug!("Failed to read content for caching: {}", e);
-                return Ok(reader); // Return the original reader if we can't cache
-            }
-
-            // Write to cache file
-            let cache_file_path = user_cache_dir.join(uri_to_filename(url));
-            match std::fs::write(&cache_file_path, &buffer) {
-                Ok(_) => {
-                    log::info!("Cached APT contents to: {}", cache_file_path.display());
-                }
-                Err(e) => {
-                    log::debug!(
-                        "Failed to write cache file {}: {}",
-                        cache_file_path.display(),
-                        e
-                    );
-                }
-            }
-
-            // Return the buffer as a reader
-            return Ok(Box::new(std::io::Cursor::new(buffer)));
+/// Load a URL from the first of `loaders` that has it.
+///
+/// When none has it, returns the last loader's `Error::FileNotFoundError`.
+pub fn load_url_from(loaders: &[&dyn UrlLoader], url: &url::Url) -> Result<Box<dyn Read>, Error> {
+    let mut not_found = Error::FileNotFoundError(format!("{} not found", url));
+    for loader in loaders {
+        match loader.load_url(url) {
+            Err(e @ Error::FileNotFoundError(_)) => not_found = e,
+            result => return result,
         }
     }
+    Err(not_found)
+}
 
-    // If we can't cache, just return the downloaded content
-    Ok(content)
+/// The files APT downloaded into one of its lists directories, such as
+/// `/var/lib/apt/lists`. Only read.
+pub struct AptListsDir {
+    path: PathBuf,
+}
+
+impl AptListsDir {
+    /// Read the APT lists directory at `path`.
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl UrlLoader for AptListsDir {
+    fn load_url(&self, url: &url::Url) -> Result<Box<dyn Read>, Error> {
+        load_apt_cache_file(url, &self.path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::FileNotFoundError(e.to_string())
+            } else {
+                e.into()
+            }
+        })
+    }
+}
+
+/// Fetches APT files over HTTP, keeping a copy in a cache directory.
+///
+/// A cached copy is checked with the server the first time it is used
+/// through this fetcher, and used as is after that.
+pub struct Fetcher {
+    client: reqwest::blocking::Client,
+    cache_dir: Option<PathBuf>,
+    /// URLs whose cached copy was already checked with the server.
+    checked: std::cell::RefCell<std::collections::BTreeSet<Url>>,
+}
+
+impl Fetcher {
+    /// Create a fetcher that caches in the ognibuild directory of the user
+    /// cache directory.
+    pub fn with_user_cache_dir() -> Result<Self, Error> {
+        Self::new(get_user_cache_dir())
+    }
+
+    /// Create a fetcher that caches in `cache_dir`, or not at all.
+    pub fn new(cache_dir: Option<PathBuf>) -> Result<Self, Error> {
+        let client = reqwest::blocking::Client::builder().build().map_err(|e| {
+            Error::AptFileAccessError(format!("Failed to create HTTP client: {}", e))
+        })?;
+        Ok(Self {
+            client,
+            cache_dir,
+            checked: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+        })
+    }
+
+    /// Fetch the first compressed variant of a URL the server has, sending
+    /// If-Modified-Since when `since` is set.
+    fn fetch_url(
+        &self,
+        url: &url::Url,
+        since: Option<std::time::SystemTime>,
+    ) -> Result<(reqwest::blocking::Response, &'static str), Error> {
+        for ext in [".xz", ".gz", ""] {
+            let mut request = self.client.get(url.to_string() + ext);
+            if let Some(since) = since {
+                let since = chrono::DateTime::<chrono::Utc>::from(since);
+                request = request.header(
+                    reqwest::header::IF_MODIFIED_SINCE,
+                    since.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+                );
+            }
+            let response = match request.send() {
+                Ok(response) => response,
+                Err(e) => {
+                    log::debug!("Failed to fetch APT contents from {}{}: {}", url, ext, e);
+                    return Err(Error::AptFileAccessError(format!(
+                        "Unable to access apt URL {}{}: {}",
+                        url, ext, e
+                    )));
+                }
+            };
+            // A missing compressed variant comes back as a 404 response (not a
+            // transport error), so check the status before handing the body to the
+            // decompressor -- otherwise the error page is fed to gzip/xz and fails.
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            if !response.status().is_success()
+                && response.status() != reqwest::StatusCode::NOT_MODIFIED
+            {
+                return Err(Error::AptFileAccessError(format!(
+                    "Unable to access apt URL {}{}: HTTP {}",
+                    url,
+                    ext,
+                    response.status()
+                )));
+            }
+            return Ok((response, ext));
+        }
+        Err(Error::FileNotFoundError(format!("{} not found", url)))
+    }
+
+    /// Download a URL and cache it in the cache directory. With `cached`,
+    /// that copy is used if the server says it has not changed since.
+    fn download_and_cache_url(
+        &self,
+        url: &url::Url,
+        cached: Option<&Path>,
+    ) -> Result<Box<dyn Read>, Error> {
+        let since = match cached {
+            Some(p) => Some(std::fs::metadata(p)?.modified()?),
+            None => None,
+        };
+        let (response, ext) = self.fetch_url(url, since)?;
+        if let (Some(p), reqwest::StatusCode::NOT_MODIFIED) = (cached, response.status()) {
+            log::debug!("{} has not changed, using {}", url, p.display());
+            return Ok(Box::new(File::open(p)?));
+        }
+        let last_modified = response
+            .headers()
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| chrono::DateTime::parse_from_rfc2822(v).ok());
+        let content = unwrap(response, ext)?;
+
+        if let Some(cache_dir) = self.cache_dir.as_deref() {
+            // Ensure cache directory exists
+            if let Err(e) = std::fs::create_dir_all(cache_dir) {
+                log::debug!(
+                    "Failed to create cache directory {}: {}",
+                    cache_dir.display(),
+                    e
+                );
+            } else {
+                // Read the content into memory so we can both cache and return it
+                let mut buffer = Vec::new();
+                let mut reader = content;
+                if let Err(e) = std::io::Read::read_to_end(&mut reader, &mut buffer) {
+                    log::debug!("Failed to read content for caching: {}", e);
+                    return Ok(reader); // Return the original reader if we can't cache
+                }
+
+                // Write to cache file
+                let cache_file_path = cache_dir.join(uri_to_filename(url));
+                // Write a new file and rename it, so a failed write keeps the old copy.
+                let written = tempfile::Builder::new()
+                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
+                    .tempfile_in(cache_dir)
+                    .and_then(|mut f| {
+                        std::io::Write::write_all(&mut f, &buffer)?;
+                        if let Some(t) = last_modified {
+                            f.as_file().set_modified(t.into())?;
+                        }
+                        f.persist(&cache_file_path).map_err(|e| e.error)?;
+                        Ok(())
+                    });
+                match written {
+                    Ok(_) => {
+                        log::info!("Cached APT contents to: {}", cache_file_path.display());
+                    }
+                    Err(e) => {
+                        log::debug!(
+                            "Failed to write cache file {}: {}",
+                            cache_file_path.display(),
+                            e
+                        );
+                    }
+                }
+
+                // Return the buffer as a reader
+                return Ok(Box::new(std::io::Cursor::new(buffer)));
+            }
+        }
+
+        // If we can't cache, just return the downloaded content
+        Ok(content)
+    }
+}
+
+impl UrlLoader for Fetcher {
+    /// Load a URL from the cache directory, downloading it if missing.
+    fn load_url(&self, url: &url::Url) -> Result<Box<dyn Read>, Error> {
+        if let Some(cache_dir) = self.cache_dir.as_deref() {
+            let cached = cache_dir.join(uri_to_filename(url));
+            // Ask the server whether a cached copy changed, the first time it is used.
+            if self.checked.borrow_mut().insert(url.clone()) && cached.exists() {
+                match self.download_and_cache_url(url, Some(&cached)) {
+                    Ok(f) => return Ok(f),
+                    Err(e) => log::warn!(
+                        "Unable to check {} for changes, using the cached copy: {}",
+                        url,
+                        e
+                    ),
+                }
+            }
+            match load_apt_cache_file(url, cache_dir) {
+                Ok(f) => {
+                    log::debug!("Found cached APT contents in {}", cache_dir.display());
+                    return Ok(Box::new(f));
+                }
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        log::debug!("Error reading from the cache: {}", e);
+                    }
+                }
+            }
+        }
+
+        // If not found in any cache, download and cache it
+        self.download_and_cache_url(url, None)
+    }
 }
 
 /// Convert a URI into a safe filename. It quotes all unsafe characters and converts / to _ and removes the scheme identifier.
@@ -719,7 +819,7 @@ mod tests {
                 .map(|u| u.to_string())
                 .collect();
         urls.sort();
-        // The compression extension is stripped: load_direct_url probes the
+        // The compression extension is stripped: each UrlLoader probes the
         // .xz/.gz/"" variants and decompresses based on which one it finds.
         assert_eq!(
             urls,
@@ -813,5 +913,137 @@ mod tests {
         } else {
             panic!("Expected DecompressionError");
         }
+    }
+
+    #[test]
+    fn test_load_url() {
+        const LAST_MODIFIED: &str = "Sat, 12 Sep 2026 07:30:39 GMT";
+        const BODY: &str = "usr/bin/foo admin/foo\n";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = "/dists/sid/main/Contents-all";
+        let url: Url = format!("http://{}{}", listener.local_addr().unwrap(), p)
+            .parse()
+            .unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_seen = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8];
+                    stream.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let path = head.split(' ').nth(1).unwrap().to_string();
+                let since = head.lines().find_map(|l| {
+                    l.split_once(": ")
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("if-modified-since"))
+                        .map(|(_, v)| v.to_string())
+                });
+                let response = if !path.ends_with("Contents-all") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n".to_string()
+                } else if since.as_deref() == Some(LAST_MODIFIED) {
+                    "HTTP/1.1 304 Not Modified\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nLast-Modified: {}\r\nContent-Length: {}\r\n",
+                        LAST_MODIFIED,
+                        BODY.len()
+                    )
+                };
+                server_seen.lock().unwrap().push((path, since));
+                let response = response + "Connection: close\r\n\r\n";
+                std::io::Write::write_all(&mut stream, response.as_bytes()).unwrap();
+                if response.starts_with("HTTP/1.1 200") {
+                    std::io::Write::write_all(&mut stream, BODY.as_bytes()).unwrap();
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let fetcher = Fetcher::new(Some(dir.path().to_path_buf())).unwrap();
+        let cached = dir.path().join(uri_to_filename(&url));
+        let read = |mut r: Box<dyn Read>| {
+            let mut s = String::new();
+            r.read_to_string(&mut s).unwrap();
+            s
+        };
+        let set_mtime = |t: std::time::SystemTime| {
+            File::options()
+                .write(true)
+                .open(&cached)
+                .unwrap()
+                .set_modified(t)
+                .unwrap()
+        };
+        // The second use through the same fetcher sends no request.
+        for _ in 0..2 {
+            assert_eq!(read(fetcher.load_url(&url).unwrap()), BODY);
+        }
+        let last_modified = chrono::DateTime::parse_from_rfc2822(LAST_MODIFIED).unwrap();
+        assert_eq!(
+            std::fs::metadata(&cached).unwrap().modified().unwrap(),
+            std::time::SystemTime::from(last_modified)
+        );
+        std::fs::write(&cached, "cached\n").unwrap();
+        set_mtime(last_modified.into());
+        let check = || read(fetcher.download_and_cache_url(&url, Some(&cached)).unwrap());
+        assert_eq!(check(), "cached\n");
+        set_mtime(std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(check(), BODY);
+        assert_eq!(std::fs::read_to_string(&cached).unwrap(), BODY);
+        let old = Some("Thu, 01 Jan 1970 00:00:00 GMT".to_string());
+        let mut expected = Vec::new();
+        for since in [None, Some(LAST_MODIFIED.to_string()), old] {
+            for ext in [".xz", ".gz", ""] {
+                expected.push((format!("{}{}", p, ext), since.clone()));
+            }
+        }
+        // A copy in an APT lists directory is used without asking the server.
+        let lists = tempfile::tempdir().unwrap();
+        std::fs::write(lists.path().join(uri_to_filename(&url)), "lists\n").unwrap();
+        let lists = AptListsDir::new(lists.path().to_path_buf());
+        assert_eq!(
+            read(load_url_from(&[&lists, &fetcher], &url).unwrap()),
+            "lists\n"
+        );
+        assert_eq!(*seen.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn test_load_url_from() {
+        let url: Url = "http://deb.example/debian/dists/sid/main/Contents-all"
+            .parse()
+            .unwrap();
+        let other: Url = "http://deb.example/debian/dists/sid/main/Contents-amd64"
+            .parse()
+            .unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let write = |dir: &tempfile::TempDir, url: &Url, ext: &str, content: &str| {
+            std::fs::write(dir.path().join(uri_to_filename(url) + ext), content).unwrap()
+        };
+        let first_lists = AptListsDir::new(first.path().to_path_buf());
+        let second_lists = AptListsDir::new(second.path().to_path_buf());
+        let loaders: [&dyn UrlLoader; 2] = [&first_lists, &second_lists];
+        let load = |url: &Url| {
+            let mut s = String::new();
+            load_url_from(&loaders, url)?.read_to_string(&mut s)?;
+            Ok::<_, Error>(s)
+        };
+        assert!(matches!(
+            first_lists.load_url(&url),
+            Err(Error::FileNotFoundError(_))
+        ));
+        assert!(matches!(load(&url), Err(Error::FileNotFoundError(_))));
+        write(&second, &url, "", "second\n");
+        assert_eq!(load(&url).unwrap(), "second\n");
+        write(&first, &url, "", "first\n");
+        assert_eq!(load(&url).unwrap(), "first\n");
+        // A copy that can not be read is an error, not a reason to look further.
+        write(&first, &other, ".xz", "not xz");
+        write(&second, &other, "", "second\n");
+        assert!(matches!(load(&other), Err(Error::IoError(_))));
     }
 }

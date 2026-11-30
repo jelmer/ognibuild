@@ -4,7 +4,7 @@
 //! packages, including using apt-file and other package contents databases.
 
 use crate::debian::apt::repository::{
-    contents_urls_from_sources, load_direct_url, load_url_with_cache, read_contents_file, Error,
+    contents_urls_from_sources, load_url_from, read_contents_file, AptListsDir, Error, Fetcher,
 };
 use crate::session::{Error as SessionError, Session};
 use std::collections::HashMap;
@@ -348,8 +348,9 @@ impl RemoteContentsFileSearcher {
     pub fn load_local(&mut self) -> Result<(), Error> {
         let repositories = apt_sources::Repositories::default();
         let arch = crate::debian::build::get_build_architecture();
-        let cache_dirs = vec![Path::new("/var/lib/apt/lists")];
-        let load_url = |url: &url::Url| load_url_with_cache(url, cache_dirs.as_slice());
+        let lists = AptListsDir::new(PathBuf::from("/var/lib/apt/lists"));
+        let fetcher = Fetcher::with_user_cache_dir()?;
+        let load_url = |url: &url::Url| load_url_from(&[&lists, &fetcher], url);
         let urls = contents_urls_from_sources(
             &repositories,
             &arch,
@@ -371,17 +372,9 @@ impl RemoteContentsFileSearcher {
             &session.external_path(Path::new("/etc/apt")),
         );
         let arch = crate::debian::build::get_build_architecture();
-        let cache_dirs = [session.external_path(Path::new("/var/lib/apt/lists"))];
-        let load_url = |url: &url::Url| {
-            load_url_with_cache(
-                url,
-                cache_dirs
-                    .iter()
-                    .map(|p| p.as_ref())
-                    .collect::<Vec<&Path>>()
-                    .as_slice(),
-            )
-        };
+        let lists = AptListsDir::new(session.external_path(Path::new("/var/lib/apt/lists")));
+        let fetcher = Fetcher::with_user_cache_dir()?;
+        let load_url = |url: &url::Url| load_url_from(&[&lists, &fetcher], url);
         // Keyrings referenced by Signed-By (and APT's default trusted keyrings)
         // live inside the session, so resolve their paths through the session's
         // filesystem before reading them.
@@ -852,6 +845,7 @@ impl FileSearcher<'_> for MemoryAptSearcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debian::apt::repository::UrlLoader;
 
     #[test]
     #[ignore = "requires network access to deb.debian.org"]
@@ -863,7 +857,8 @@ mod tests {
         let s =
             "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\n";
         let repos = apt_sources::Repositories::from_str(s).unwrap();
-        let load_url = |url: &url::Url| load_direct_url(url);
+        let fetcher = Fetcher::new(None).unwrap();
+        let load_url = |url: &url::Url| fetcher.load_url(url);
         let urls: Vec<url::Url> = contents_urls_from_sources(
             &repos,
             "amd64",
