@@ -9,6 +9,33 @@ use crate::session::Session;
 use std::ffi::OsString;
 use std::path::Path;
 
+/// The fixers `dist` tries when the dist command fails.
+///
+/// Missing dependencies are installed in `scope`, which has to be a scope
+/// that `installer` supports.
+fn dist_fixers<'a>(
+    session: &'a dyn Session,
+    installer: &'a dyn crate::installer::Installer,
+    scope: InstallationScope,
+) -> Vec<Box<dyn BuildFixer<InstallerError> + 'a>> {
+    let mut fixers: Vec<Box<dyn BuildFixer<InstallerError> + 'a>> = vec![
+        Box::new(UnexpandedAutoconfMacroFixer::new(session, installer)),
+        Box::new(GnulibDirectoryFixer::new(session)),
+        Box::new(MinimumAutoconfFixer::new(session)),
+        Box::new(MissingGoSumEntryFixer::new(session)),
+        Box::new(InstallFixer::new(installer, scope)),
+    ];
+
+    if session.is_temporary() {
+        // Only muck about with temporary sessions
+        fixers.extend([
+            Box::new(GitIdentityFixer::new(session)) as Box<dyn BuildFixer<InstallerError>>,
+            Box::new(SecretGpgKeyFixer::new(session)) as Box<dyn BuildFixer<InstallerError>>,
+        ]);
+    }
+    fixers
+}
+
 /// Create a distribution package using the detected build system.
 ///
 /// # Arguments
@@ -42,27 +69,7 @@ pub fn dist(
     let buildsystems = detect_buildsystems(export_directory);
     let scope = auto_installation_scope(session);
     let installer = auto_installer(session, scope, None);
-    let mut fixers: Vec<Box<dyn BuildFixer<InstallerError>>> = vec![
-        Box::new(UnexpandedAutoconfMacroFixer::new(
-            session,
-            installer.as_ref(),
-        )),
-        Box::new(GnulibDirectoryFixer::new(session)),
-        Box::new(MinimumAutoconfFixer::new(session)),
-        Box::new(MissingGoSumEntryFixer::new(session)),
-        Box::new(InstallFixer::new(
-            installer.as_ref(),
-            InstallationScope::User,
-        )),
-    ];
-
-    if session.is_temporary() {
-        // Only muck about with temporary sessions
-        fixers.extend([
-            Box::new(GitIdentityFixer::new(session)) as Box<dyn BuildFixer<InstallerError>>,
-            Box::new(SecretGpgKeyFixer::new(session)) as Box<dyn BuildFixer<InstallerError>>,
-        ]);
-    }
+    let fixers = dist_fixers(session, installer.as_ref(), scope);
 
     // Some things want to write to the user's home directory, e.g. pip caches in ~/.cache
     session.create_home()?;
@@ -166,4 +173,57 @@ pub fn create_dist_schroot<T: crate::vcs::DupableTree>(
         subpath,
         temp_subdir,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dependency::Dependency;
+    use crate::fix_build::resolve_error;
+    use crate::installer::{Explanation, Installer, NullInstaller};
+    use crate::session::plain::PlainSession;
+    use buildlog_consultant::problems::common::{MissingCommand, NoSpaceOnDevice};
+
+    /// An installer that installs every dependency it is given.
+    struct InstallAllInstaller;
+
+    impl Installer for InstallAllInstaller {
+        fn install(
+            &self,
+            _dep: &dyn Dependency,
+            _scope: InstallationScope,
+        ) -> Result<(), InstallerError> {
+            Ok(())
+        }
+
+        fn explain(
+            &self,
+            _dep: &dyn Dependency,
+            _scope: InstallationScope,
+        ) -> Result<Explanation, InstallerError> {
+            Err(InstallerError::UnknownDependencyFamily)
+        }
+    }
+
+    #[test]
+    fn test_dist_fixers_resolve() {
+        let session = PlainSession::new();
+        let missing_command = MissingCommand {
+            command: "foo".to_string(),
+        };
+
+        let installer = NullInstaller::new();
+        let fixers = dist_fixers(&session, &installer, InstallationScope::User);
+        let fixers = fixers.iter().map(|f| f.as_ref()).collect::<Vec<_>>();
+        // No fixer for the problem at all.
+        assert!(!resolve_error(&NoSpaceOnDevice, &fixers).unwrap());
+        // A fixer, but the installer does not know the dependency.
+        assert!(!resolve_error(&missing_command, &fixers).unwrap());
+
+        let installer = InstallAllInstaller;
+        let fixers = dist_fixers(&session, &installer, InstallationScope::User);
+        let fixers = fixers.iter().map(|f| f.as_ref()).collect::<Vec<_>>();
+        // The missing dependency gets installed.
+        assert!(resolve_error(&missing_command, &fixers).unwrap());
+    }
 }
