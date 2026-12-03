@@ -244,6 +244,35 @@ mod tests {
     }
 
     #[test]
+    fn test_run_detecting_problems_missing_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp_dir = TempDir::new().unwrap();
+        let script = temp_dir.path().join("script");
+        std::fs::write(&script, "#!/ognibuild-test-no-such-interpreter\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let session = PlainSession::new();
+
+        let result = run_detecting_problems(
+            &session,
+            vec![script.to_str().unwrap()],
+            None,
+            true,
+            None,
+            None,
+            None,
+            None,
+        );
+
+        match result {
+            Err(AnalyzedError::IoError(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!(
+                "Expected IoError for a missing interpreter, got {:?}",
+                other
+            ),
+        }
+    }
+
+    #[test]
     fn test_run_detecting_problems_failing_command() {
         let _temp_dir = TempDir::new().unwrap();
         let session = PlainSession::new();
@@ -313,14 +342,6 @@ pub fn run_detecting_problems(
             Ok((retcode, contents)) => (retcode, contents),
             Err(SessionError::SetupFailure(..)) => unreachable!(),
             Err(SessionError::ImageError(..)) => unreachable!(),
-            Err(SessionError::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                let command = args[0].to_string();
-                return Err(AnalyzedError::Detailed {
-                    retcode: 127,
-                    error: Box::new(MissingCommand { command })
-                        as Box<dyn buildlog_consultant::Problem>,
-                });
-            }
             Err(SessionError::MissingBinary { command, .. }) => {
                 return Err(AnalyzedError::Detailed {
                     retcode: 127,

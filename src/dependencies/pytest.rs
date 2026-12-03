@@ -108,7 +108,7 @@ fn pytest_plugins(session: &dyn Session) -> Option<Vec<(String, String)>> {
         .output()
     {
         Ok(output) => output,
-        Err(crate::session::Error::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(crate::session::Error::MissingBinary { command, .. }) if command == "pytest" => {
             // pytest is not installed
             return None;
         }
