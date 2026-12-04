@@ -174,75 +174,197 @@ impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::Mi
     }
 }
 
-/// Strip m4 comments (`dnl` to end of line, and `#` to end of line).
+/// A parsed macro invocation: its name and its top-level arguments.
 ///
-/// Autoconf treats both as comments. This is done up front so that macro
-/// invocations inside comments are not picked up.
-fn strip_m4_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let mut end = line.len();
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'#' {
-                end = i;
-                break;
-            }
-            if line[i..].starts_with("dnl")
-                && (i == 0 || bytes[i - 1].is_ascii_whitespace())
-                && line[i + 3..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| c.is_whitespace())
-            {
-                end = i;
-                break;
-            }
-            i += 1;
-        }
-        out.push_str(&line[..end]);
-        out.push('\n');
-    }
-    out
+/// Arguments are preserved as written, including any surrounding `[...]`
+/// quoting. Use [`unquote_m4`] to strip one layer off when inspecting a value.
+#[derive(Debug, Clone)]
+struct MacroCall {
+    name: String,
+    args: Vec<String>,
 }
 
-/// Split the argument list of an m4 macro invocation into its top-level arguments.
+/// Parse an autoconf/m4 source into the macro invocations it contains.
 ///
-/// `text` is the body between the outer parentheses. Arguments are separated by
-/// commas that are not nested inside `[...]` quotes or inner parentheses.
-fn split_m4_args(text: &str) -> Vec<String> {
-    let mut args = vec![];
-    let mut current = String::new();
-    let mut bracket_depth = 0usize;
-    let mut paren_depth = 0usize;
-    for c in text.chars() {
-        match c {
-            '[' => {
-                bracket_depth += 1;
-                current.push(c);
-            }
-            ']' => {
-                bracket_depth = bracket_depth.saturating_sub(1);
-                current.push(c);
-            }
-            '(' if bracket_depth == 0 => {
-                paren_depth += 1;
-                current.push(c);
-            }
-            ')' if bracket_depth == 0 => {
-                paren_depth = paren_depth.saturating_sub(1);
-                current.push(c);
-            }
-            ',' if bracket_depth == 0 && paren_depth == 0 => {
-                args.push(current.trim().to_string());
-                current = String::new();
-            }
-            _ => current.push(c),
+/// This is a single pass over the input that tracks m4's two syntactic
+/// contexts: comments (`#` or a `dnl` word to end of line) and quoted strings
+/// (`[...]`, which nest). Comments only apply outside quotes, so a `#` inside
+/// `[...]` is literal text as m4 itself treats it. An identifier followed
+/// (after optional whitespace) by `(` starts an invocation; its arguments are
+/// the comma-separated top-level slices of the body between the outer parens.
+///
+/// Unterminated quotes or parentheses mean the input is malformed; parsing
+/// stops rather than guessing where the invocation would have ended.
+fn parse_macro_calls(text: &str) -> Vec<MacroCall> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut calls = vec![];
+
+    while i < bytes.len() {
+        i = skip_comments_and_whitespace(bytes, i);
+        if i >= bytes.len() {
+            break;
         }
+        let name_start = i;
+        if !is_ident_start(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && is_ident_cont(bytes[i]) {
+            i += 1;
+        }
+        let name = &text[name_start..i];
+
+        let after_name = skip_inline_whitespace(bytes, i);
+        if after_name >= bytes.len() || bytes[after_name] != b'(' {
+            continue;
+        }
+
+        let body_start = after_name + 1;
+        let Some((body_end, args)) = parse_arg_list(bytes, body_start) else {
+            break;
+        };
+        calls.push(MacroCall {
+            name: name.to_string(),
+            args,
+        });
+        i = body_end + 1;
     }
-    args.push(current.trim().to_string());
-    args
+
+    calls
+}
+
+/// Advance past comments and whitespace, which stop just before the next
+/// significant character.
+fn skip_comments_and_whitespace(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if starts_with_dnl(bytes, i) {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        return i;
+    }
+}
+
+/// Advance past spaces and tabs only, stopping at newlines or significant
+/// characters.
+fn skip_inline_whitespace(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    i
+}
+
+/// Whether position `i` starts a `dnl` comment. `dnl` is recognised when it
+/// stands as its own word: preceded by the start of input or a non-identifier
+/// character, and followed by a non-identifier character or end of input.
+fn starts_with_dnl(bytes: &[u8], i: usize) -> bool {
+    if i + 3 > bytes.len() || &bytes[i..i + 3] != b"dnl" {
+        return false;
+    }
+    let after_ok = i + 3 == bytes.len() || !is_ident_cont(bytes[i + 3]);
+    let before_ok = i == 0 || !is_ident_cont(bytes[i - 1]);
+    before_ok && after_ok
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_ident_cont(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Parse an argument list starting just after the opening `(`.
+///
+/// Returns the index of the matching `)` and the raw top-level arguments,
+/// trimmed of surrounding whitespace. Each argument keeps its own `[...]`
+/// quoting; use [`unquote_m4`] to strip one layer. Returns `None` if the list
+/// is unterminated.
+fn parse_arg_list(bytes: &[u8], start: usize) -> Option<(usize, Vec<String>)> {
+    let mut args = vec![];
+    // Skip leading whitespace so that a comment on the next line is recognised
+    // as such rather than being embedded in the first argument.
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut current_start = i;
+    let mut current_end = i;
+    let mut quote_depth = 0usize;
+    let mut paren_depth = 1usize;
+
+    let flush = |args: &mut Vec<String>, bytes: &[u8], start: usize, end: usize| {
+        let slice = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
+        args.push(slice.trim().to_string());
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote_depth == 0 {
+            // Comments are only recognised between arguments, where they do
+            // not contribute to any argument's value.
+            if b == b'#' && current_start == i {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                current_start = i;
+                current_end = i;
+                continue;
+            }
+            if starts_with_dnl(bytes, i) && current_start == i {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                current_start = i;
+                current_end = i;
+                continue;
+            }
+            if b == b',' && paren_depth == 1 {
+                flush(&mut args, bytes, current_start, current_end);
+                i += 1;
+                // Skip whitespace between arguments so that comments on the
+                // next line are recognised as such.
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                current_start = i;
+                current_end = i;
+                continue;
+            }
+            if b == b'(' {
+                paren_depth += 1;
+            } else if b == b')' {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    flush(&mut args, bytes, current_start, current_end);
+                    return Some((i, args));
+                }
+            } else if b == b'[' {
+                quote_depth = 1;
+            }
+        } else {
+            match b {
+                b'[' => quote_depth += 1,
+                b']' => quote_depth -= 1,
+                _ => {}
+            }
+        }
+        i += 1;
+        current_end = i;
+    }
+    None
 }
 
 /// Remove one layer of m4 `[...]` quoting from an argument, if present.
@@ -251,63 +373,6 @@ fn unquote_m4(arg: &str) -> &str {
     arg.strip_prefix('[')
         .and_then(|a| a.strip_suffix(']'))
         .map_or(arg, str::trim)
-}
-
-/// Find each invocation of `name` in `text` and return its split arguments.
-///
-/// Handles invocations that span multiple lines, which is common for macros
-/// like `PKG_CHECK_MODULES` whose action arguments contain shell fragments.
-fn find_macro_invocations(text: &str, name: &str) -> Vec<Vec<String>> {
-    let mut ret = vec![];
-    let bytes = text.as_bytes();
-    let mut search_from = 0;
-    while let Some(offset) = text[search_from..].find(name) {
-        let start = search_from + offset;
-        search_from = start + name.len();
-
-        // Only match whole macro names, not e.g. MY_AC_CHECK_LIB.
-        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
-            continue;
-        }
-
-        // Skip whitespace between the name and the opening paren. A macro used
-        // without arguments has nothing to extract.
-        let rest = &text[search_from..];
-        let Some(open) = rest.find(|c: char| !c.is_whitespace()) else {
-            continue;
-        };
-        if rest.as_bytes()[open] != b'(' {
-            continue;
-        }
-
-        let body_start = search_from + open + 1;
-        let mut bracket_depth = 0usize;
-        let mut paren_depth = 1usize;
-        let mut end = None;
-        for (i, c) in text[body_start..].char_indices() {
-            match c {
-                '[' => bracket_depth += 1,
-                ']' => bracket_depth = bracket_depth.saturating_sub(1),
-                '(' if bracket_depth == 0 => paren_depth += 1,
-                ')' if bracket_depth == 0 => {
-                    paren_depth -= 1;
-                    if paren_depth == 0 {
-                        end = Some(body_start + i);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        // An unterminated invocation means the file is malformed; ignore the
-        // rest rather than guessing where it ended.
-        let Some(end) = end else {
-            break;
-        };
-        ret.push(split_m4_args(&text[body_start..end]));
-        search_from = end + 1;
-    }
-    ret
 }
 
 /// Split a whitespace-separated m4 list into its items.
@@ -409,25 +474,94 @@ pub fn declared_deps_from_configure_ac(
         BinaryDependency, CHeaderDependency, LibraryDependency, PkgConfigDependency,
     };
 
-    let text = strip_m4_comments(text);
+    let calls = parse_macro_calls(text);
     let mut ret: Vec<(DependencyCategory, Box<dyn Dependency>)> = vec![];
+    let mut uses_pkg_config = false;
 
-    let pkg_config_invocations = find_macro_invocations(&text, "PKG_CHECK_MODULES");
-    let uses_pkg_config = !pkg_config_invocations.is_empty();
-
-    for args in pkg_config_invocations {
-        // PKG_CHECK_MODULES(VARIABLE-PREFIX, MODULES, [ACTION-IF-FOUND], ...)
-        let Some(modules) = args.get(1) else {
-            continue;
-        };
-        for (module, constraint) in parse_pkg_config_modules(unquote_m4(modules)) {
-            ret.push((
-                DependencyCategory::Build,
-                Box::new(match constraint {
-                    Some(c) => PkgConfigDependency::new_with_constraint(&module, c),
-                    None => PkgConfigDependency::simple(&module),
-                }),
-            ));
+    for call in &calls {
+        match call.name.as_str() {
+            // PKG_CHECK_MODULES(VARIABLE-PREFIX, MODULES, [ACTION-IF-FOUND], ...)
+            "PKG_CHECK_MODULES" => {
+                uses_pkg_config = true;
+                let Some(modules) = call.args.get(1) else {
+                    continue;
+                };
+                for (module, constraint) in parse_pkg_config_modules(unquote_m4(modules)) {
+                    ret.push((
+                        DependencyCategory::Build,
+                        Box::new(match constraint {
+                            Some(c) => PkgConfigDependency::new_with_constraint(&module, c),
+                            None => PkgConfigDependency::simple(&module),
+                        }),
+                    ));
+                }
+            }
+            // AC_CHECK_LIB(LIBRARY, FUNCTION, ...)
+            "AC_CHECK_LIB" => {
+                let Some(library) = call.args.first().map(|a| unquote_m4(a)) else {
+                    continue;
+                };
+                if library.is_empty() || library.contains('$') {
+                    continue;
+                }
+                ret.push((
+                    DependencyCategory::Build,
+                    Box::new(LibraryDependency::new(library)),
+                ));
+            }
+            // AC_SEARCH_LIBS(FUNCTION, SEARCH-LIBS, ...), where SEARCH-LIBS is a
+            // whitespace-separated list of candidates.
+            "AC_SEARCH_LIBS" => {
+                let Some(libraries) = call.args.get(1).map(|a| unquote_m4(a)) else {
+                    continue;
+                };
+                for library in m4_list_items(libraries) {
+                    ret.push((
+                        DependencyCategory::Build,
+                        Box::new(LibraryDependency::new(library)),
+                    ));
+                }
+            }
+            // AC_CHECK_HEADER(HEADER, ...)
+            "AC_CHECK_HEADER" => {
+                let Some(header) = call.args.first().map(|a| unquote_m4(a)) else {
+                    continue;
+                };
+                if header.contains('$') {
+                    continue;
+                }
+                ret.push((
+                    DependencyCategory::Build,
+                    Box::new(CHeaderDependency::new(header)),
+                ));
+            }
+            // AC_CHECK_HEADERS(HEADER..., ...), a whitespace-separated list.
+            "AC_CHECK_HEADERS" => {
+                let Some(headers) = call.args.first().map(|a| unquote_m4(a)) else {
+                    continue;
+                };
+                for header in m4_list_items(headers) {
+                    ret.push((
+                        DependencyCategory::Build,
+                        Box::new(CHeaderDependency::new(header)),
+                    ));
+                }
+            }
+            // AC_CHECK_PROG(VARIABLE, PROG-TO-CHECK-FOR, ...) and
+            // AC_PATH_PROG(VARIABLE, PROG-TO-CHECK-FOR, ...).
+            "AC_CHECK_PROG" | "AC_PATH_PROG" => {
+                let Some(prog) = call.args.get(1).map(|a| unquote_m4(a)) else {
+                    continue;
+                };
+                if prog.is_empty() || prog.contains('$') {
+                    continue;
+                }
+                ret.push((
+                    DependencyCategory::Build,
+                    Box::new(BinaryDependency::new(prog)),
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -438,76 +572,6 @@ pub fn declared_deps_from_configure_ac(
             DependencyCategory::Build,
             Box::new(BinaryDependency::new("pkg-config")),
         ));
-    }
-
-    // AC_CHECK_LIB(LIBRARY, FUNCTION, ...) and
-    // AC_SEARCH_LIBS(FUNCTION, SEARCH-LIBS, ...), where SEARCH-LIBS is a
-    // whitespace-separated list of candidates.
-    for args in find_macro_invocations(&text, "AC_CHECK_LIB") {
-        let Some(library) = args.first().map(|a| unquote_m4(a)) else {
-            continue;
-        };
-        if library.is_empty() || library.contains('$') {
-            continue;
-        }
-        ret.push((
-            DependencyCategory::Build,
-            Box::new(LibraryDependency::new(library)),
-        ));
-    }
-    for args in find_macro_invocations(&text, "AC_SEARCH_LIBS") {
-        let Some(libraries) = args.get(1).map(|a| unquote_m4(a)) else {
-            continue;
-        };
-        for library in m4_list_items(libraries) {
-            ret.push((
-                DependencyCategory::Build,
-                Box::new(LibraryDependency::new(library)),
-            ));
-        }
-    }
-
-    // AC_CHECK_HEADER(HEADER, ...) and AC_CHECK_HEADERS(HEADER..., ...), the
-    // latter taking a whitespace-separated list.
-    for args in find_macro_invocations(&text, "AC_CHECK_HEADER") {
-        let Some(header) = args.first().map(|a| unquote_m4(a)) else {
-            continue;
-        };
-        if header.contains('$') {
-            continue;
-        }
-        ret.push((
-            DependencyCategory::Build,
-            Box::new(CHeaderDependency::new(header)),
-        ));
-    }
-    for args in find_macro_invocations(&text, "AC_CHECK_HEADERS") {
-        let Some(headers) = args.first().map(|a| unquote_m4(a)) else {
-            continue;
-        };
-        for header in m4_list_items(headers) {
-            ret.push((
-                DependencyCategory::Build,
-                Box::new(CHeaderDependency::new(header)),
-            ));
-        }
-    }
-
-    // AC_CHECK_PROG(VARIABLE, PROG-TO-CHECK-FOR, ...) and
-    // AC_PATH_PROG(VARIABLE, PROG-TO-CHECK-FOR, ...).
-    for name in ["AC_CHECK_PROG", "AC_PATH_PROG"] {
-        for args in find_macro_invocations(&text, name) {
-            let Some(prog) = args.get(1).map(|a| unquote_m4(a)) else {
-                continue;
-            };
-            if prog.is_empty() || prog.contains('$') {
-                continue;
-            }
-            ret.push((
-                DependencyCategory::Build,
-                Box::new(BinaryDependency::new(prog)),
-            ));
-        }
     }
 
     // The same library or header is commonly probed by several fallback
@@ -812,6 +876,53 @@ MY_AC_CHECK_LIB(notreal, f)
     #[test]
     fn test_declared_deps_empty_without_macros() {
         assert_deps("AC_INIT([tmux], [3.7])\n", vec![]);
+    }
+
+    #[test]
+    fn test_declared_deps_hash_inside_quotes_is_literal() {
+        // A `#` inside `[...]` is literal text in m4, not a comment. A naive
+        // line-based stripper would truncate the argument here and miss the
+        // dependency.
+        assert_deps(
+            r#"
+AC_DEFINE([FOO_URL], ["https://example.com/#anchor"])
+AC_CHECK_LIB(real, f)
+"#,
+            vec![library("real")],
+        );
+    }
+
+    #[test]
+    fn test_declared_deps_dnl_inside_quotes_is_literal() {
+        // Same for `dnl`: inside a quoted string it is just those three
+        // letters, not the start of a comment.
+        assert_deps(
+            r#"
+AC_DEFINE([MSG], [dnl is a comment outside quotes])
+AC_CHECK_LIB(real, f)
+"#,
+            vec![library("real")],
+        );
+    }
+
+    #[test]
+    fn test_declared_deps_nested_quotes() {
+        // m4 quotes nest: `[[...]]` is a quoted string whose contents start
+        // and end with a bracket.
+        assert_deps("AC_CHECK_LIB([[real]], f)", vec![library("[real]")]);
+    }
+
+    #[test]
+    fn test_declared_deps_unterminated_invocation_stops_parsing() {
+        // An unterminated `(` means the file is malformed; stop parsing rather
+        // than guessing where the invocation would have ended.
+        assert_deps(
+            r#"
+AC_CHECK_LIB(before, f)
+AC_CHECK_LIB(unterminated,
+"#,
+            vec![library("before")],
+        );
     }
 
     #[test]

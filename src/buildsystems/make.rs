@@ -747,8 +747,8 @@ check:
         assert_eq!(
             vec![
                 "pkg-config".to_string(),
-                "binary".to_string(),
-                "library".to_string()
+                "library".to_string(),
+                "binary".to_string()
             ],
             deps.iter()
                 .map(|(_, d)| d.family().to_string())
