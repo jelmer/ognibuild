@@ -225,6 +225,8 @@ pub enum BuildOnceError {
         /// The lines of the build log that matched the failure, if any.
         secondary: Option<Box<dyn buildlog_consultant::Match>>,
     },
+    /// The changelog could not be read or updated.
+    Changelog(String),
 }
 
 /// Result of a successful build attempt.
@@ -343,7 +345,7 @@ pub fn build_once(
         }
     }
 
-    let (package, version) = get_last_changelog_entry(local_tree, subpath);
+    let (package, version) = get_last_changelog_entry(local_tree, subpath)?;
     let mut changes_names = vec![];
     for (_kind, entry) in find_changes_files(output_directory, &package, &version) {
         changes_names.push(entry.path());
@@ -385,24 +387,44 @@ fn control_files_in_root(tree: &dyn PyWorkingTree, subpath: &std::path::Path) ->
 /// * `subpath` - Path within the tree where the package is located
 ///
 /// # Returns
-/// Tuple of (package name, version) from the last changelog entry
+/// The package name and version of the most recent entry, or
+/// `BuildOnceError::Changelog` if the changelog cannot be read or has no usable entry.
 fn get_last_changelog_entry(
     local_tree: &dyn PyWorkingTree,
     subpath: &std::path::Path,
-) -> (String, debversion::Version) {
+) -> Result<(String, debversion::Version), BuildOnceError> {
     let path = if control_files_in_root(local_tree, subpath) {
         subpath.join("changelog")
     } else {
         subpath.join("debian/changelog")
     };
 
-    let f = local_tree.get_file(&path).unwrap();
+    let f = local_tree.get_file(&path).map_err(|e| {
+        BuildOnceError::Changelog(format!("Failed to read {}: {}", path.display(), e))
+    })?;
 
-    let cl = ChangeLog::read_relaxed(f).unwrap();
+    let cl = ChangeLog::read_relaxed(f).map_err(|e| {
+        BuildOnceError::Changelog(format!("Failed to read {}: {}", path.display(), e))
+    })?;
 
-    let e = cl.iter().next().unwrap();
+    let e = cl
+        .iter()
+        .next()
+        .ok_or_else(|| BuildOnceError::Changelog(format!("{} has no entries", path.display())))?;
 
-    (e.package().unwrap(), e.version().unwrap())
+    let version = e.version().ok_or_else(|| {
+        BuildOnceError::Changelog(format!(
+            "First entry in {} has no valid version",
+            path.display()
+        ))
+    })?;
+    let package = e.package().ok_or_else(|| {
+        BuildOnceError::Changelog(format!(
+            "First entry in {} has no package name",
+            path.display()
+        ))
+    })?;
+    Ok((package, version))
 }
 
 /// Run gbp dch to update the changelog.
@@ -516,7 +538,7 @@ pub fn attempt_build(
             build_changelog_entry,
             None,
             None,
-        );
+        )?;
     }
     build_once(
         local_tree,
@@ -578,7 +600,8 @@ pub fn version_add_suffix(version: &Version, suffix: &str) -> Version {
 /// * `allow_reformatting` - Whether to allow reformatting.
 ///
 /// # Returns
-/// The version of the newly added entry.
+/// The version of the newly added entry, or `BuildOnceError::Changelog` if the
+/// changelog cannot be read or updated.
 pub fn add_dummy_changelog_entry(
     tree: &dyn PyWorkingTree,
     subpath: &Path,
@@ -587,34 +610,69 @@ pub fn add_dummy_changelog_entry(
     message: &str,
     timestamp: Option<chrono::DateTime<chrono::Utc>>,
     maintainer: Option<(String, String)>,
-) -> Version {
+) -> Result<Version, BuildOnceError> {
     let path = if control_files_in_root(tree, subpath) {
         subpath.join("changelog")
     } else {
         subpath.join("debian/changelog")
     };
-    let mut cl = ChangeLog::read_relaxed(tree.get_file(&path).unwrap()).unwrap();
+    let f = tree.get_file(&path).map_err(|e| {
+        BuildOnceError::Changelog(format!("Failed to read {}: {}", path.display(), e))
+    })?;
+    let mut cl = ChangeLog::read_relaxed(f).map_err(|e| {
+        BuildOnceError::Changelog(format!("Failed to read {}: {}", path.display(), e))
+    })?;
 
-    let prev_entry = cl.iter().next().unwrap();
-    let prev_version = prev_entry.version().unwrap();
+    let prev_entry = cl
+        .iter()
+        .next()
+        .ok_or_else(|| BuildOnceError::Changelog(format!("{} has no entries", path.display())))?;
+    let prev_version = prev_entry.version().ok_or_else(|| {
+        BuildOnceError::Changelog(format!(
+            "First entry in {} has no valid version",
+            path.display()
+        ))
+    })?;
+    // try_auto_add_change panics if no entry has a header and a trailer line.
+    if !cl
+        .iter()
+        .any(|e| e.package().is_some() && e.footer().is_some())
+    {
+        return Err(BuildOnceError::Changelog(format!(
+            "{} has no complete entry",
+            path.display()
+        )));
+    }
 
     let version = version_add_suffix(&prev_version, suffix);
     log::debug!("Adding dummy changelog entry {} for build", &version);
+    let maintainer = match maintainer {
+        Some(maintainer) => maintainer,
+        None => debian_changelog::get_maintainer().ok_or_else(|| {
+            BuildOnceError::Changelog(
+                "Unable to determine the maintainer for the changelog entry".to_string(),
+            )
+        })?,
+    };
     let mut entry = cl
         .try_auto_add_change(
             &[&format!("* {}", message)],
-            maintainer.unwrap_or_else(|| debian_changelog::get_maintainer().unwrap()),
+            maintainer,
             timestamp.map(|t| -> chrono::DateTime<chrono::FixedOffset> { t.into() }),
             Some(Urgency::Low),
         )
-        .unwrap();
+        .map_err(|e| {
+            BuildOnceError::Changelog(format!("Failed to add entry to {}: {}", path.display(), e))
+        })?;
     entry.set_version(&version);
     entry.set_distributions(vec![suite.to_string()]);
 
     tree.put_file_bytes_non_atomic(&path, cl.to_string().as_bytes())
-        .unwrap();
+        .map_err(|e| {
+            BuildOnceError::Changelog(format!("Failed to write {}: {}", path.display(), e))
+        })?;
 
-    entry.version().unwrap()
+    Ok(version)
 }
 
 #[cfg(test)]
@@ -793,6 +851,27 @@ mod tests {
         assert!(control_files_in_root(&tree, subpath));
     }
 
+    #[test]
+    fn test_get_last_changelog_entry_empty() {
+        let td = tempfile::tempdir().unwrap();
+        breezyshim::init();
+        let tree = breezyshim::controldir::create_standalone_workingtree(
+            td.path(),
+            &breezyshim::controldir::ControlDirFormat::default(),
+        )
+        .unwrap();
+        std::fs::create_dir(td.path().join("debian")).unwrap();
+        std::fs::write(td.path().join("debian/changelog"), "").unwrap();
+        tree.add(&[Path::new("debian"), Path::new("debian/changelog")])
+            .unwrap();
+        match get_last_changelog_entry(&tree, Path::new("")) {
+            Err(BuildOnceError::Changelog(e)) => {
+                assert_eq!(e, "debian/changelog has no entries");
+            }
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
     mod test_version_add_suffix {
         use super::*;
 
@@ -868,7 +947,8 @@ mod tests {
                         .to_utc(),
                 ),
                 Some(("Jelmer Vernooĳ".to_owned(), "jelmer@debian.org".to_owned())),
-            );
+            )
+            .unwrap();
 
             let contents = std::fs::read_to_string(td.path().join("debian/changelog")).unwrap();
             assert_eq!(
@@ -917,7 +997,8 @@ mod tests {
                         .to_utc(),
                 ),
                 Some(("Jelmer Vernooĳ".to_owned(), "jelmer@debian.org".to_owned())),
-            );
+            )
+            .unwrap();
 
             let contents = std::fs::read_to_string(td.path().join("debian/changelog")).unwrap();
             assert_eq!(
@@ -966,7 +1047,8 @@ mod tests {
                         .to_utc(),
                 ),
                 Some(("Jelmer Vernooĳ".to_owned(), "jelmer@debian.org".to_owned())),
-            );
+            )
+            .unwrap();
             let contents = std::fs::read_to_string(td.path().join("debian/changelog")).unwrap();
             assert_eq!(
                 r#"janitor (0.1-1jan+some2) some-fixes; urgency=medium
@@ -978,6 +1060,68 @@ mod tests {
 "#,
                 contents
             );
+        }
+
+        #[test]
+        fn test_empty_changelog() {
+            let td = tempfile::tempdir().unwrap();
+            breezyshim::init();
+            let tree = breezyshim::controldir::create_standalone_workingtree(
+                td.path(),
+                &breezyshim::controldir::ControlDirFormat::default(),
+            )
+            .unwrap();
+            std::fs::create_dir(td.path().join("debian")).unwrap();
+            std::fs::write(td.path().join("debian/changelog"), "").unwrap();
+            tree.add(&[Path::new("debian"), Path::new("debian/changelog")])
+                .unwrap();
+            match add_dummy_changelog_entry(
+                &tree,
+                Path::new(""),
+                "jan+some",
+                "some-fixes",
+                "Dummy build.",
+                None,
+                Some(("Jelmer Vernooĳ".to_owned(), "jelmer@debian.org".to_owned())),
+            ) {
+                Err(BuildOnceError::Changelog(e)) => {
+                    assert_eq!(e, "debian/changelog has no entries");
+                }
+                other => panic!("unexpected result: {:?}", other),
+            }
+        }
+
+        #[test]
+        fn test_no_trailer_line() {
+            let td = tempfile::tempdir().unwrap();
+            breezyshim::init();
+            let tree = breezyshim::controldir::create_standalone_workingtree(
+                td.path(),
+                &breezyshim::controldir::ControlDirFormat::default(),
+            )
+            .unwrap();
+            std::fs::create_dir(td.path().join("debian")).unwrap();
+            std::fs::write(
+                td.path().join("debian/changelog"),
+                "janitor (0.1-1) UNRELEASED; urgency=medium\n\n  * Initial release.\n",
+            )
+            .unwrap();
+            tree.add(&[Path::new("debian"), Path::new("debian/changelog")])
+                .unwrap();
+            match add_dummy_changelog_entry(
+                &tree,
+                Path::new(""),
+                "jan+some",
+                "some-fixes",
+                "Dummy build.",
+                None,
+                Some(("Jelmer Vernooĳ".to_owned(), "jelmer@debian.org".to_owned())),
+            ) {
+                Err(BuildOnceError::Changelog(e)) => {
+                    assert_eq!(e, "debian/changelog has no complete entry");
+                }
+                other => panic!("unexpected result: {:?}", other),
+            }
         }
     }
 }

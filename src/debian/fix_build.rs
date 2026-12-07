@@ -116,6 +116,9 @@ pub enum IterateBuildError {
 
     /// Another error raised specifically by the callback function that is not fixable.
     Other(Error),
+
+    /// The changelog could not be read or updated.
+    Changelog(String),
 }
 
 /// Build a Debian package incrementally, with automatic error fixing.
@@ -203,6 +206,9 @@ pub fn build_incrementally(
                         .unwrap_or_default(),
                     secondary,
                 });
+            }
+            Err(BuildOnceError::Changelog(e)) => {
+                return Err(IterateBuildError::Changelog(e));
             }
             Err(BuildOnceError::Detailed { phase, error, .. }) => {
                 if phase.is_none() {
@@ -320,6 +326,44 @@ mod tests {
         match result {
             Err(IterateBuildError::Unidentified { lines, .. }) => {
                 assert_eq!(lines, vec!["make: *** [all] Error 1"]);
+            }
+            other => panic!("unexpected result: {:?}", other.err()),
+        }
+    }
+
+    #[test]
+    fn test_build_incrementally_empty_changelog() {
+        breezyshim::init();
+        let td = tempfile::tempdir().unwrap();
+        let tree = breezyshim::controldir::create_standalone_workingtree(
+            td.path(),
+            &breezyshim::controldir::ControlDirFormat::default(),
+        )
+        .unwrap();
+        std::fs::create_dir(td.path().join("debian")).unwrap();
+        std::fs::write(td.path().join("debian/changelog"), "").unwrap();
+        tree.add(&[Path::new("debian"), Path::new("debian/changelog")])
+            .unwrap();
+        let output_dir = tempfile::tempdir().unwrap();
+        let result = build_incrementally(
+            &tree,
+            Some("~jan+some"),
+            Some("some-fixes"),
+            output_dir.path(),
+            "true",
+            &[],
+            Some("Dummy build."),
+            None,
+            Path::new(""),
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        match result {
+            Err(IterateBuildError::Changelog(e)) => {
+                assert_eq!(e, "debian/changelog has no entries");
             }
             other => panic!("unexpected result: {:?}", other.err()),
         }

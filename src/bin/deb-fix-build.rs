@@ -223,5 +223,9 @@ fn main() -> Result<(), i32> {
             log::error!("Error resetting tree: {}", e);
             Err(1)
         }
+        Err(IterateBuildError::Changelog(e)) => {
+            log::error!("Error: {}", e);
+            Err(1)
+        }
     }
 }
