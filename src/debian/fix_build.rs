@@ -106,6 +106,8 @@ pub enum IterateBuildError {
         secondary: Option<Box<dyn Match>>,
         /// The build phase in which the error occurred
         phase: Option<Phase>,
+        /// Description of the failure, or None if it came from a fixer
+        description: Option<String>,
     },
 
     /// A problem was detected, but the build phase it happened in could not be determined.
@@ -185,13 +187,14 @@ pub fn build_incrementally(
                 phase,
                 retcode,
                 command: _,
-                description: _,
+                description,
                 secondary,
             }) => {
                 log::warn!("Build failed with unidentified error. Giving up.");
                 return Err(IterateBuildError::Unidentified {
                     phase,
                     retcode,
+                    description: Some(description.trim_end_matches('\n').to_string()),
                     lines: secondary
                         .as_ref()
                         .map(|m| {
@@ -260,6 +263,7 @@ pub fn build_incrementally(
                             retcode,
                             lines,
                             secondary,
+                            description: None,
                         });
                     }
                 }
@@ -318,8 +322,11 @@ mod tests {
             false,
         );
         match result {
-            Err(IterateBuildError::Unidentified { lines, .. }) => {
+            Err(IterateBuildError::Unidentified {
+                lines, description, ..
+            }) => {
                 assert_eq!(lines, vec!["make: *** [all] Error 1"]);
+                assert_eq!(description.as_deref(), Some("make: *** [all] Error 1"));
             }
             other => panic!("unexpected result: {:?}", other.err()),
         }
