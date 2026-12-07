@@ -455,7 +455,7 @@ impl SetupPy {
         })
     }
 
-    fn determine_interpreter(&self) -> String {
+    fn determine_interpreter(&self) -> Result<String, std::io::Error> {
         if let Some(config) = self.config.as_ref() {
             let python_requires: Option<String> = config
                 .get_section("options")
@@ -464,16 +464,16 @@ impl SetupPy {
                 .map(|pr| !pr.contains("2.7"))
                 .unwrap_or(true)
             {
-                return "python3".to_owned();
+                return Ok("python3".to_owned());
             }
         }
         let shebang_binary = if self.has_setup_py {
-            crate::shebang::shebang_binary(&self.path.join("setup.py")).unwrap()
+            crate::shebang::shebang_binary(&self.path.join("setup.py"))?
         } else {
             None
         };
 
-        shebang_binary.unwrap_or("python3".to_owned())
+        Ok(shebang_binary.unwrap_or("python3".to_owned()))
     }
 
     fn extract_setup_in_session(
@@ -481,7 +481,7 @@ impl SetupPy {
         session: &dyn Session,
         fixers: Option<&[&dyn BuildFixer<InstallerError>]>,
     ) -> Result<Distribution, Error> {
-        let interpreter = self.determine_interpreter();
+        let interpreter = self.determine_interpreter()?;
 
         let mut output_f = tempfile::NamedTempFile::new_in(session.location().join("tmp")).unwrap();
         let argv: Vec<String> = vec![
@@ -582,7 +582,7 @@ impl SetupPy {
         // Install the setup_requires beforehand, since otherwise
         // setuptools might fetch eggs instead of our preferred installer.
         self.install_setup_requires(session, installer)?;
-        let interpreter = self.determine_interpreter().clone();
+        let interpreter = self.determine_interpreter()?.clone();
         let mut args = args.clone();
         args.insert(0, &interpreter);
         args.insert(1, "setup.py");
@@ -673,7 +673,7 @@ impl BuildSystem for SetupPy {
         } else {
             // A PEP 517 build, with the build requirements installed by us.
             self.install_setup_requires(session, installer)?;
-            let interpreter = self.determine_interpreter();
+            let interpreter = self.determine_interpreter()?;
             session
                 .command(vec![
                     &interpreter,
@@ -709,7 +709,7 @@ impl BuildSystem for SetupPy {
             preargs.push("sdist");
             self.run_setup(session, installer, preargs)?;
         } else if self.pyproject.is_some() {
-            let interpreter = self.determine_interpreter();
+            let interpreter = self.determine_interpreter()?;
             run_detecting_problems(
                 session,
                 vec![&interpreter, "-m", "build", "--sdist", "."],
@@ -1008,6 +1008,20 @@ mod tests {
     }
 
     #[test]
+    fn test_determine_interpreter_unreadable_setup_py() {
+        pyo3::Python::initialize();
+
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+
+        fs::create_dir(path.join("setup.py")).unwrap();
+
+        let setup_py = SetupPy::new(path);
+        assert!(setup_py.has_setup_py);
+        assert!(setup_py.determine_interpreter().is_err());
+    }
+
+    #[test]
     fn test_python_project_without_setup_py() {
         pyo3::Python::initialize();
 
@@ -1022,7 +1036,7 @@ mod tests {
 
         let setup_py = SetupPy::new(path);
         assert!(!setup_py.has_setup_py);
-        assert_eq!(setup_py.determine_interpreter(), "python3");
+        assert_eq!(setup_py.determine_interpreter().unwrap(), "python3");
 
         let session = crate::session::plain::PlainSession::new();
         let installer = crate::installer::NullInstaller::new();
