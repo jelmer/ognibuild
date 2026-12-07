@@ -248,19 +248,39 @@ impl Dependency for PythonPackageDependency {
     fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         let python_version = find_python_version(self.0.marker.to_dnf()).unwrap_or_default();
         let cmd = python_version.executable();
-        Ok(session
+        let output = session
             .command(vec![
                 cmd,
                 "-c",
-                &format!(
-                    r#"import pkg_resources; pkg_resources.require("""{}""")"#,
-                    self.0
-                ),
+                "import sys\nfrom importlib.metadata import PackageNotFoundError, version\ntry:\n    print(version(sys.argv[1]))\nexcept PackageNotFoundError:\n    pass",
+                &self.package(),
             ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .run()?
-            .success())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()?;
+        let error = |message: String| crate::dependency::Error::Command {
+            command: cmd.to_string(),
+            message: format!("version of {}: {}", self.package(), message),
+        };
+        match (
+            output.status.success(),
+            output.stdout.is_empty(),
+            &self.0.version_or_url,
+        ) {
+            (false, _, _) => Err(error(
+                String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            )),
+            (true, true, _) => Ok(false),
+            (true, false, Some(pep508_rs::VersionOrUrl::VersionSpecifier(specifiers))) => {
+                let version = std::str::from_utf8(&output.stdout)
+                    .map_err(|e| error(e.to_string()))?
+                    .trim()
+                    .parse::<pep440_rs::Version>()
+                    .map_err(|e| error(e.to_string()))?;
+                Ok(specifiers.contains(&version))
+            }
+            (true, false, Some(pep508_rs::VersionOrUrl::Url(_)) | None) => Ok(true),
+        }
     }
 
     fn project_present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
