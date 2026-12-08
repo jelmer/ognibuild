@@ -281,7 +281,18 @@ impl<'a, 'b, 'c> DebianBuildFixer for PackageDependencyFixer<'a, 'b, 'c> {
             return Ok(false);
         };
 
-        Ok(self.context.add_dependency(phase, &deb_dep).unwrap())
+        match self.context.add_dependency(phase, &deb_dep) {
+            Ok(changed) => Ok(changed),
+            Err(Error::CircularDependency(package)) => {
+                log::warn!(
+                    "Unable to fix {:?}, as it would add a circular dependency on {}",
+                    problem,
+                    package
+                );
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
