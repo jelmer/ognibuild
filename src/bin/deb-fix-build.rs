@@ -159,7 +159,7 @@ fn main() -> Result<(), i32> {
         None,
         None,
         None,
-        update_changelog == Some(false),
+        Some(update_changelog == Some(false)),
     ) {
         Ok(build_result) => {
             log::info!(

@@ -225,6 +225,8 @@ pub enum BuildOnceError {
         /// The lines of the build log that matched the failure, if any.
         secondary: Option<Box<dyn buildlog_consultant::Match>>,
     },
+    /// Other error that occurred during the build attempt.
+    Other(std::io::Error),
 }
 
 /// Result of a successful build attempt.
@@ -471,7 +473,9 @@ pub fn find_changes_files(
 /// * `build_changelog_entry` - Changelog entry to use.
 /// * `subpath` - Sub path in tree where package lives.
 /// * `source_date_epoch` - Source date epoch to set.
-/// * `run_gbp_dch` - Whether to run gbp-dch.
+/// * `run_gbp_dch` - Whether to run gbp-dch. `Some(true)` requires it (failing
+///   the build if it is unavailable), `None` runs it best-effort (warning if it
+///   is unavailable) and `Some(false)` skips it.
 /// * `apt_repository` - APT repository to use.
 /// * `apt_repository_key` - APT repository key to use.
 /// * `extra_repositories` - Extra repositories to use.
@@ -484,19 +488,23 @@ pub fn attempt_build(
     build_changelog_entry: Option<&str>,
     subpath: &std::path::Path,
     source_date_epoch: Option<chrono::DateTime<chrono::Utc>>,
-    run_gbp_dch: bool,
+    run_gbp_dch: Option<bool>,
     apt_repository: Option<&str>,
     apt_repository_key: Option<&str>,
     extra_repositories: Option<&Vec<&str>>,
 ) -> Result<BuildOnceResult, BuildOnceError> {
-    if run_gbp_dch
+    if run_gbp_dch != Some(false)
         && subpath == std::path::Path::new("")
         && local_tree
             .abspath(std::path::Path::new(".git"))
             .map_or(false, |p| std::path::Path::new(&p).exists())
     {
-        if let Err(e) = gbp_dch(&local_tree.abspath(subpath).unwrap()) {
-            log::error!("Failed to run gbp due to: {}", e);
+        match gbp_dch(&local_tree.abspath(subpath).unwrap()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && run_gbp_dch.is_none() => {
+                log::warn!("gbp-dch is not available, skipping changelog update");
+            }
+            Err(e) => return Err(BuildOnceError::Other(e)),
         }
     }
     if let Some(build_changelog_entry) = build_changelog_entry {
