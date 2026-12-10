@@ -24,7 +24,7 @@ impl Golang {
 
     /// Probe a directory to check if it contains a Go project.
     ///
-    /// Checks for go.mod, go.sum, or .go files in subdirectories.
+    /// Checks for go.mod or go.sum.
     ///
     /// # Arguments
     /// * `path` - Path to check for Go project files
@@ -37,31 +37,6 @@ impl Golang {
         }
         if path.join("go.sum").exists() {
             return Some(Box::new(Self::new(path)));
-        }
-        for entry in path.read_dir().unwrap() {
-            let entry = entry.unwrap();
-            if !entry.file_type().unwrap().is_dir() {
-                continue;
-            }
-            match entry.path().read_dir() {
-                Ok(d) => {
-                    for subentry in d {
-                        let subentry = subentry.unwrap();
-                        if subentry.file_type().unwrap().is_file()
-                            && subentry.path().extension() == Some(std::ffi::OsStr::new("go"))
-                        {
-                            return Some(Box::new(Self::new(path)));
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    // Ignore permission denied errors.
-                    log::debug!("Permission denied reading {:?}", entry.path());
-                }
-                Err(e) => {
-                    panic!("Error reading {:?}: {:?}", entry.path(), e);
-                }
-            }
         }
         None
     }
@@ -265,6 +240,16 @@ fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_probe() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir(td.path().join("cmd")).unwrap();
+        std::fs::write(td.path().join("cmd/main.go"), "package main\n").unwrap();
+        assert!(Golang::probe(td.path()).is_none());
+        std::fs::write(td.path().join("go.mod"), "module example.com/x\n").unwrap();
+        assert!(Golang::probe(td.path()).is_some());
+    }
 
     #[test]
     fn test_replace_no_versions() {
