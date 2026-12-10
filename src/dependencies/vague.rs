@@ -78,6 +78,10 @@ impl VagueDependency {
                 )) as Box<dyn Dependency>);
             }
             #[cfg(feature = "debian")]
+            if self
+                .name
+                .parse::<debian_control::lossless::relations::Relations>()
+                .is_ok()
             {
                 ret.push(Box::new(
                     if let Some(minimum_version) = &self.minimum_version {
@@ -324,6 +328,15 @@ mod tests {
 
         // Should not expand dependencies with spaces
         assert!(expanded.is_empty());
+    }
+
+    #[test]
+    fn test_vague_dependency_expand_not_a_package_name() {
+        let dep = VagueDependency::simple("svn/subversion");
+        let expanded = dep.expand();
+
+        assert!(expanded.iter().any(|d| d.family() == "binary"));
+        assert!(!expanded.iter().any(|d| d.family() == "debian"));
     }
 
     #[cfg(feature = "debian")]
