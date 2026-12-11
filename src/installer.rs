@@ -14,6 +14,8 @@ pub enum Error {
     AnalyzedError(crate::analyze::AnalyzedError),
     /// Error from the session.
     SessionError(crate::session::Error),
+    /// Error from checking whether a dependency is present.
+    DependencyCheckError(crate::dependency::Error),
     /// Other error with a message.
     Other(String),
 }
@@ -26,6 +28,7 @@ impl std::fmt::Display for Error {
             Error::UnsupportedScopes(scopes) => write!(f, "Unsupported scopes: {:?}", scopes),
             Error::AnalyzedError(e) => write!(f, "{}", e),
             Error::SessionError(e) => write!(f, "{}", e),
+            Error::DependencyCheckError(e) => write!(f, "{}", e),
             Error::Other(s) => write!(f, "{}", s),
         }
     }
@@ -42,6 +45,12 @@ impl From<crate::analyze::AnalyzedError> for Error {
 impl From<crate::session::Error> for Error {
     fn from(e: crate::session::Error) -> Self {
         Error::SessionError(e)
+    }
+}
+
+impl From<crate::dependency::Error> for Error {
+    fn from(e: crate::dependency::Error) -> Self {
+        Error::DependencyCheckError(e)
     }
 }
 
@@ -428,24 +437,25 @@ pub fn auto_installation_scope(session: &dyn crate::session::Session) -> Install
 /// * `dep_server_url` - Optional URL of a dependency server to use
 ///
 /// # Returns
-/// An installer that can install dependencies in the given session
+/// An installer that can install dependencies in the given session, or an
+/// error if the session could not be checked for the available package managers
 pub fn auto_installer<'a>(
     session: &'a dyn crate::session::Session,
     #[allow(unused_variables)] scope: InstallationScope,
     #[allow(unused_variables)] dep_server_url: Option<&url::Url>,
-) -> Box<dyn Installer + 'a> {
+) -> Result<Box<dyn Installer + 'a>, Error> {
     // if session is SchrootSession or if we're root, use apt
     let mut installers: Vec<Box<dyn Installer + 'a>> = Vec::new();
     #[cfg(feature = "debian")]
-    if scope == InstallationScope::Global && crate::session::which(session, "apt-get").is_some() {
+    if scope == InstallationScope::Global && crate::session::which(session, "apt-get")?.is_some() {
         log::info!(
             "Using global installation scope and apt-get is available, so using apt installer"
         );
         installers.push(apt_installer(session, dep_server_url));
     }
     if scope == InstallationScope::Global
-        && (crate::session::which(session, "dnf5").is_some()
-            || crate::session::which(session, "dnf").is_some())
+        && (crate::session::which(session, "dnf5")?.is_some()
+            || crate::session::which(session, "dnf")?.is_some())
     {
         log::info!("Using global installation scope and dnf is available, so using dnf installer");
         installers.push(
@@ -453,7 +463,7 @@ pub fn auto_installer<'a>(
         );
     }
     installers.extend(native_installers(session));
-    Box::new(StackedInstaller::new(installers))
+    Ok(Box::new(StackedInstaller::new(installers)))
 }
 
 /// Install missing dependencies.
@@ -472,10 +482,12 @@ pub fn install_missing_deps(
     if deps.is_empty() {
         return Ok(());
     }
-    let missing = deps
-        .iter()
-        .filter(|dep| !dep.present(session))
-        .collect::<Vec<_>>();
+    let mut missing = vec![];
+    for dep in deps.iter() {
+        if !dep.present(session)? {
+            missing.push(dep)
+        }
+    }
     if !missing.is_empty() {
         log::info!("Missing dependencies: {:?}", missing);
         for dep in missing.into_iter() {
@@ -520,7 +532,7 @@ pub fn explain_missing_deps(
     }
     let mut missing = vec![];
     for dep in deps.iter() {
-        if !dep.present(session) {
+        if !dep.present(session)? {
             missing.push(*dep)
         }
     }

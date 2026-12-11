@@ -188,10 +188,12 @@ fn explain_missing_deps(
     if deps.is_empty() {
         return Ok(vec![]);
     }
-    let missing = deps
-        .iter()
-        .filter(|dep| !dep.present(session))
-        .collect::<Vec<_>>();
+    let mut missing = vec![];
+    for dep in deps.iter() {
+        if !dep.present(session)? {
+            missing.push(dep)
+        }
+    }
     if missing.is_empty() {
         return Ok(vec![]);
     }
@@ -686,7 +688,10 @@ fn main() -> Result<(), i32> {
     };
 
     let installer: Box<dyn Installer> = if args.installer == ["auto"] {
-        auto_installer(session.as_ref(), scope, args.dep_server_url.as_ref())
+        auto_installer(session.as_ref(), scope, args.dep_server_url.as_ref()).map_err(|e| {
+            eprintln!("Error: {}", e);
+            1
+        })?
     } else {
         select_installers(
             session.as_ref(),

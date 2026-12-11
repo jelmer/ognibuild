@@ -82,6 +82,12 @@ impl From<crate::analyze::AnalyzedError> for Error {
     }
 }
 
+impl From<crate::dependency::Error> for Error {
+    fn from(e: crate::dependency::Error) -> Self {
+        Error::DependencyInstallError(e.into())
+    }
+}
+
 impl From<crate::session::Error> for Error {
     fn from(e: crate::session::Error) -> Self {
         match e {
@@ -221,11 +227,11 @@ pub fn guaranteed_which(
     installer: &dyn Installer,
     name: &str,
 ) -> Result<PathBuf, InstallerError> {
-    match which(session, name) {
+    match which(session, name)? {
         Some(path) => Ok(PathBuf::from(path)),
         None => {
             installer.install(&BinaryDependency::new(name), InstallationScope::Global)?;
-            Ok(PathBuf::from(which(session, name).unwrap()))
+            Ok(PathBuf::from(which(session, name)?.unwrap()))
         }
     }
 }
