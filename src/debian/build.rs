@@ -772,7 +772,7 @@ mod tests {
             &tree,
             None,
             output_dir.path(),
-            "command_that_does_not_exist",
+            "printf '\\341\\n'; command_that_does_not_exist",
             Path::new(""),
             None,
             None,
