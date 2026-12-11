@@ -584,7 +584,7 @@ impl BuildSystem for Pear {
     }
 
     fn clean(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn install(
@@ -686,7 +686,7 @@ impl BuildSystem for Pear {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<Box<dyn Output>>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -765,19 +765,19 @@ impl BuildSystem for Composer {
         _target_directory: &Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn test(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn build(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn clean(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn install(
@@ -786,7 +786,7 @@ impl BuildSystem for Composer {
         _installer: &dyn Installer,
         _install_target: &InstallTarget,
     ) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_dependencies(
@@ -794,7 +794,7 @@ impl BuildSystem for Composer {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<(DependencyCategory, Box<dyn Dependency>)>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_outputs(
@@ -802,7 +802,7 @@ impl BuildSystem for Composer {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<Box<dyn Output>>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -855,7 +855,7 @@ impl BuildSystem for RunTests {
         _target_directory: &Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn test(&self, session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
@@ -871,11 +871,11 @@ impl BuildSystem for RunTests {
     }
 
     fn build(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn clean(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn install(
@@ -884,7 +884,7 @@ impl BuildSystem for RunTests {
         _installer: &dyn Installer,
         _install_target: &InstallTarget,
     ) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_dependencies(
@@ -892,7 +892,7 @@ impl BuildSystem for RunTests {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<(DependencyCategory, Box<dyn Dependency>)>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_outputs(
@@ -900,7 +900,7 @@ impl BuildSystem for RunTests {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<Box<dyn Output>>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
