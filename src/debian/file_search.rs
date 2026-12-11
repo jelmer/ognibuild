@@ -73,7 +73,8 @@ impl<'a> AptFileFileSearcher<'a> {
             .command(vec![&CACHE_IS_EMPTY_PATH.to_str().unwrap()])
             .check_call()
         {
-            Ok(_) => Ok(true),
+            // is-cache-empty exits 0 when the cache is empty, 1 when it is not.
+            Ok(_) => Ok(false),
             Err(SessionError::CalledProcessError(status)) => {
                 if status.code() == Some(1) {
                     Ok(true)
@@ -993,5 +994,13 @@ mod tests {
             search_output.contains("coreutils"),
             "Expected coreutils package in search results"
         );
+
+        // With the Contents files gone the cache is empty again.
+        session
+            .command(vec!["sh", "-c", "rm -f /var/lib/apt/lists/*Contents*"])
+            .user("root")
+            .check_call()
+            .unwrap();
+        assert!(!AptFileFileSearcher::has_cache(&session).unwrap());
     }
 }
