@@ -328,7 +328,7 @@ impl<'a> AptManager<'a> {
         paths: Vec<&str>,
         regex: bool,
         case_insensitive: bool,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<String>, crate::debian::apt::repository::Error> {
         if regex {
             log::debug!("Searching for packages containing regexes {:?}", paths);
         } else {
@@ -373,7 +373,7 @@ pub fn find_deps_simple(
     paths: Vec<&str>,
     regex: bool,
     case_insensitive: bool,
-) -> Result<Vec<DebianDependency>, Error> {
+) -> Result<Vec<DebianDependency>, crate::debian::apt::repository::Error> {
     let packages = apt_mgr.get_packages_for_paths(paths, regex, case_insensitive)?;
     Ok(packages
         .iter()
@@ -398,7 +398,7 @@ pub fn find_deps_with_min_version(
     regex: bool,
     minimum_version: &Version,
     case_insensitive: bool,
-) -> Result<Vec<DebianDependency>, Error> {
+) -> Result<Vec<DebianDependency>, crate::debian::apt::repository::Error> {
     let packages = apt_mgr.get_packages_for_paths(paths, regex, case_insensitive)?;
     Ok(packages
         .iter()
@@ -505,7 +505,7 @@ pub fn dependency_to_possible_deb_dependencies(
     macro_rules! try_into_debian_dependency {
         ($apt:expr, $dep:expr, $type:ty) => {
             if let Some(dep) = $dep.as_any().downcast_ref::<$type>() {
-                if let Some(alts) = dep.try_into_debian_dependency($apt) {
+                if let Some(alts) = dep.try_into_debian_dependency($apt).unwrap() {
                     candidates.extend(alts);
                 }
             }
