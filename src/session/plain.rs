@@ -4,7 +4,11 @@ use crate::session::{CommandBuilder, Error, Project, Session};
 ///
 /// This is the simplest session implementation, which just runs commands
 /// directly on the host system without any isolation.
-pub struct PlainSession(std::path::PathBuf);
+pub struct PlainSession {
+    cwd: std::path::PathBuf,
+    /// Environment overlay applied to every spawned command, before any per-call env.
+    env: std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
+}
 
 impl Default for PlainSession {
     fn default() -> Self {
@@ -57,12 +61,14 @@ fn command_exists(command: &str, cwd: &std::path::Path, path: Option<&std::ffi::
 fn spawn_error(
     command: &str,
     cwd: &std::path::Path,
+    session_env: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
     env: Option<&std::collections::HashMap<String, String>>,
     e: std::io::Error,
 ) -> Error {
     let path = env
         .and_then(|env| env.get("PATH"))
         .map(std::ffi::OsString::from)
+        .or_else(|| session_env.get(std::ffi::OsStr::new("PATH")).cloned())
         .or_else(|| std::env::var_os("PATH"));
     if cwd.is_dir() && !command_exists(command, cwd, path.as_deref()) {
         Error::from_spawn(command, e)
@@ -80,7 +86,28 @@ impl PlainSession {
     /// # Returns
     /// A new PlainSession instance
     pub fn new() -> Self {
-        PlainSession(std::path::PathBuf::from("/"))
+        PlainSession {
+            cwd: std::path::PathBuf::from("/"),
+            env: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Prepend `dir` to the `PATH` seen by every command this session spawns.
+    ///
+    /// The directory is searched ahead of the inherited `PATH`, and the process
+    /// environment is left untouched.
+    pub fn prepend_path(&mut self, dir: &std::path::Path) {
+        let current = self
+            .env
+            .get(std::ffi::OsStr::new("PATH"))
+            .cloned()
+            .or_else(|| std::env::var_os("PATH"));
+        let joined = std::env::join_paths(
+            std::iter::once(dir.to_path_buf())
+                .chain(current.iter().flat_map(std::env::split_paths)),
+        )
+        .expect("directory is representable in PATH");
+        self.env.insert("PATH".into(), joined);
     }
 
     fn prepend_user<'a>(&'a self, user: Option<&'a str>, mut args: Vec<&'a str>) -> Vec<&'a str> {
@@ -110,24 +137,24 @@ impl Session for PlainSession {
     }
 
     fn exists(&self, path: &std::path::Path) -> bool {
-        self.0.join(path).exists()
+        self.cwd.join(path).exists()
     }
 
     fn mkdir(&self, path: &std::path::Path) -> Result<(), Error> {
-        std::fs::create_dir_all(self.0.join(path)).map_err(Error::IoError)
+        std::fs::create_dir_all(self.cwd.join(path)).map_err(Error::IoError)
     }
 
     fn chdir(&mut self, path: &std::path::Path) -> Result<(), Error> {
-        self.0 = self.0.join(path).canonicalize().map_err(Error::IoError)?;
+        self.cwd = self.cwd.join(path).canonicalize().map_err(Error::IoError)?;
         Ok(())
     }
 
     fn pwd(&self) -> &std::path::Path {
-        &self.0
+        &self.cwd
     }
 
     fn external_path(&self, path: &std::path::Path) -> std::path::PathBuf {
-        canonicalize_existing_prefix(&self.0.join(path))
+        canonicalize_existing_prefix(&self.cwd.join(path))
     }
 
     fn check_output(
@@ -141,8 +168,9 @@ impl Session for PlainSession {
         let mut binding = std::process::Command::new(argv[0]);
         let mut cmd = binding.args(&argv[1..]);
 
-        cmd = cmd.current_dir(cwd.unwrap_or(self.0.as_path()));
+        cmd = cmd.current_dir(cwd.unwrap_or(self.cwd.as_path()));
 
+        cmd = cmd.envs(&self.env);
         if let Some(env) = &env {
             cmd = cmd.envs(env);
         }
@@ -159,7 +187,8 @@ impl Session for PlainSession {
             }
             Err(e) => Err(spawn_error(
                 argv[0],
-                cwd.unwrap_or(self.0.as_path()),
+                cwd.unwrap_or(self.cwd.as_path()),
+                &self.env,
                 env.as_ref(),
                 e,
             )),
@@ -181,8 +210,9 @@ impl Session for PlainSession {
         let mut binding = std::process::Command::new(argv[0]);
         let mut cmd = binding.args(&argv[1..]);
 
-        cmd = cmd.current_dir(cwd.unwrap_or(self.0.as_path()));
+        cmd = cmd.current_dir(cwd.unwrap_or(self.cwd.as_path()));
 
+        cmd = cmd.envs(&self.env);
         if let Some(env) = &env {
             cmd = cmd.envs(env);
         }
@@ -199,7 +229,8 @@ impl Session for PlainSession {
             }
             Err(e) => Err(spawn_error(
                 argv[0],
-                cwd.unwrap_or(self.0.as_path()),
+                cwd.unwrap_or(self.cwd.as_path()),
+                &self.env,
                 env.as_ref(),
                 e,
             )),
@@ -238,14 +269,16 @@ impl Session for PlainSession {
             .stdout(stdout.unwrap_or(std::process::Stdio::inherit()))
             .stderr(stderr.unwrap_or(std::process::Stdio::inherit()));
 
-        let cwd = cwd.map_or_else(|| self.0.clone(), |p| self.0.join(p));
+        let cwd = cwd.map_or_else(|| self.cwd.clone(), |p| self.cwd.join(p));
         cmd = cmd.current_dir(&cwd);
 
+        cmd = cmd.envs(&self.env);
         if let Some(env) = env {
             cmd = cmd.envs(env);
         }
 
-        cmd.spawn().map_err(|e| spawn_error(argv[0], &cwd, env, e))
+        cmd.spawn()
+            .map_err(|e| spawn_error(argv[0], &cwd, &self.env, env, e))
     }
 
     fn is_temporary(&self) -> bool {
@@ -451,6 +484,8 @@ mod tests {
         std::fs::write(&script, "#!/ognibuild-test-no-such-interpreter\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let script = script.to_str().unwrap();
+        let mut prepended = PlainSession::new();
+        prepended.prepend_path(td.path());
         let env = std::collections::HashMap::from([(
             "PATH".to_string(),
             td.path().to_str().unwrap().to_string(),
@@ -463,6 +498,10 @@ mod tests {
                 .check_call(vec![script], None, None, None)
                 .unwrap_err(),
             session.command(vec![script]).run().unwrap_err(),
+            prepended
+                .command(vec!["ognibuild-test-script"])
+                .run()
+                .unwrap_err(),
             session
                 .check_output(vec!["ognibuild-test-script"], None, None, Some(env.clone()))
                 .unwrap_err(),
