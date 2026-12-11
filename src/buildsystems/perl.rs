@@ -445,7 +445,7 @@ impl BuildSystem for PerlBuildTiny {
                 Err(AnalyzedError::Unidentified { lines, .. })
                     if lines.iter().any(|l| l.contains("No such action 'dist'")) =>
                 {
-                    unimplemented!("Module::Build::Tiny dist command not supported");
+                    return Err(Error::Unimplemented);
                 }
                 other => other,
             }?;
