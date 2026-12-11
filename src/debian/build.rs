@@ -128,6 +128,7 @@ impl std::error::Error for BuildFailedError {}
 /// * `apt_repository` - APT repository to use
 /// * `apt_repository_key` - APT repository key to use
 /// * `extra_repositories` - Additional APT repositories
+/// * `build_area` - Directory to build in (defaults to a new temporary directory)
 ///
 /// # Returns
 /// Ok on success, BuildFailedError with exit code on failure
@@ -142,6 +143,7 @@ pub fn build(
     apt_repository: Option<&str>,
     apt_repository_key: Option<&str>,
     extra_repositories: Option<&Vec<&str>>,
+    build_area: Option<&Path>,
 ) -> Result<(), BuildFailedError> {
     let args = builddeb_command(
         Some(build_command),
@@ -150,6 +152,20 @@ pub fn build(
         apt_repository_key,
         extra_repositories,
     );
+
+    let temp_build_area;
+    let build_area = match build_area {
+        Some(build_area) => build_area,
+        None => {
+            temp_build_area = tempfile::tempdir().map_err(|e| {
+                log::error!("Failed to create build area: {}", e);
+                BuildFailedError(1)
+            })?;
+            temp_build_area.path()
+        }
+    };
+    let mut build_dir = std::ffi::OsString::from("--build-dir=");
+    build_dir.push(build_area);
 
     // Make a copy of the environment variables
     let mut env = std::env::vars().collect::<std::collections::HashMap<_, _>>();
@@ -166,6 +182,7 @@ pub fn build(
     log::info!("Building debian packages, running {}.", build_command);
     match std::process::Command::new(&args[0])
         .args(&args[1..])
+        .arg(build_dir)
         .current_dir(local_tree.abspath(subpath).unwrap())
         .stdout(outf.try_clone().unwrap())
         .stderr(outf)
@@ -288,6 +305,7 @@ pub fn build_once(
         apt_repository,
         apt_repository_key,
         extra_repositories,
+        None,
     ) {
         Ok(()) => (),
         Err(e) => {
@@ -720,6 +738,7 @@ mod tests {
             None,
             None,
             Path::new(""),
+            None,
             None,
             None,
             None,

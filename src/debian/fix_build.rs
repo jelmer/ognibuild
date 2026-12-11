@@ -280,7 +280,9 @@ mod tests {
     use super::*;
     use breezyshim::tree::MutableTree;
 
+    // test_project_from_vcs changes HOME, which can hide breezy-debian.
     #[test]
+    #[serial_test::serial(cwd)]
     fn test_build_incrementally_unidentified() {
         breezyshim::init();
         let td = tempfile::tempdir().unwrap();
