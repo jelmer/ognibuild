@@ -457,6 +457,10 @@ const BUILDSYSTEM_REGISTRY: &[BuildSystemEntry] = &[
         name: "gnome-shell-extension",
         probe: crate::buildsystems::gnome::GnomeShellExtension::probe,
     },
+    BuildSystemEntry {
+        name: "dotnet",
+        probe: crate::buildsystems::dotnet::Dotnet::probe,
+    },
     // Make is intentionally at the end of the list.
     BuildSystemEntry {
         name: "make",
@@ -1031,6 +1035,7 @@ mod tests {
         assert!(names.contains(&"cargo"));
         assert!(names.contains(&"make"));
         assert!(names.contains(&"meson"));
-        assert_eq!(names.len(), 21);
+        assert!(names.contains(&"dotnet"));
+        assert_eq!(names.len(), 22);
     }
 }
