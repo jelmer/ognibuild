@@ -235,7 +235,7 @@ impl<'a> RResolver<'a> {
         vec![
             "R".to_string(),
             "-e".to_string(),
-            format!("install.packages('{}', repos='{})'", req.0.name, self.repos),
+            format!("install.packages('{}', repos='{}')", req.0.name, self.repos),
         ]
     }
 }
@@ -393,7 +393,7 @@ mod tests {
             vec![
                 "R",
                 "-e",
-                "install.packages('dplyr', repos='https://cran.r-project.org)'",
+                "install.packages('dplyr', repos='https://cran.r-project.org')",
             ]
         );
     }
