@@ -99,14 +99,22 @@ impl BuildSystem for Gem {
         target_directory: &std::path::Path,
         quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        let mut gemfiles = std::fs::read_dir(&self.path)
-            .unwrap()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.extension().unwrap_or_default() == "gem")
-            .collect::<Vec<_>>();
+        let mut gemfiles = Vec::new();
+        let mut has_gemspec = false;
+        for path in std::fs::read_dir(&self.path)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+        {
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("gem") => gemfiles.push(path),
+                Some("gemspec") => has_gemspec = true,
+                _ => {}
+            }
+        }
         if gemfiles.is_empty() {
-            // The project was detected from a source tree (gemspec/Gemfile) with
-            // no packaged .gem; building one from source is not implemented.
+            if has_gemspec {
+                todo!("Build a .gem from the gemspec before creating the distribution tarball");
+            }
             return Err(Error::Unimplemented);
         }
         if gemfiles.len() > 1 {
@@ -147,14 +155,14 @@ impl BuildSystem for Gem {
     /// * `_session` - Session to run commands in
     /// * `_installer` - Installer to use for installing dependencies
     ///
-    /// # Returns
-    /// Always returns Error::Unimplemented as building is not implemented for gems
+    /// # Panics
+    /// Ognibuild has yet to implement `gem build`.
     fn build(
         &self,
         _session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
-        Err(Error::Unimplemented)
+        todo!("Build the gem from its gemspec")
     }
 
     /// Clean build artifacts.
@@ -164,7 +172,7 @@ impl BuildSystem for Gem {
     /// * `_installer` - Installer to use for installing dependencies
     ///
     /// # Returns
-    /// Always returns Error::Unimplemented as cleaning is not implemented for gems
+    /// Returns `Error::Unimplemented` because RubyGems has no build-artifact clean command.
     fn clean(
         &self,
         _session: &dyn crate::session::Session,
@@ -180,15 +188,15 @@ impl BuildSystem for Gem {
     /// * `_installer` - Installer to use for installing dependencies
     /// * `_install_target` - Target installation directory
     ///
-    /// # Returns
-    /// Always returns Error::Unimplemented as installation is not implemented for gems
+    /// # Panics
+    /// Ognibuild has yet to implement `gem install`.
     fn install(
         &self,
         _session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
         _install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), Error> {
-        Err(Error::Unimplemented)
+        todo!("Support gem install")
     }
 
     /// Get dependencies declared by this gem.

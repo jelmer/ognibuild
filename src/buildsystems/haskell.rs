@@ -102,7 +102,7 @@ impl BuildSystem for Cabal {
         _session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Run cabal build")
     }
 
     fn clean(
@@ -110,7 +110,7 @@ impl BuildSystem for Cabal {
         _session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Run cabal clean")
     }
 
     fn install(
@@ -119,7 +119,7 @@ impl BuildSystem for Cabal {
         _installer: &dyn crate::installer::Installer,
         _install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Support cabal install")
     }
 
     fn get_declared_dependencies(

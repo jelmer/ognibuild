@@ -174,8 +174,8 @@ impl BuildSystem for Cargo {
     /// * `_target_directory` - Directory to store the created distribution package
     /// * `_quiet` - Whether to suppress output
     ///
-    /// # Returns
-    /// Always returns Error::Unimplemented as dist is not implemented for Cargo
+    /// # Panics
+    /// Panics until Ognibuild supports Cargo dist.
     fn dist(
         &self,
         _session: &dyn crate::session::Session,
@@ -183,7 +183,7 @@ impl BuildSystem for Cargo {
         _target_directory: &std::path::Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        Err(Error::Unimplemented)
+        todo!("Package Cargo sources")
     }
 
     /// Run tests using cargo test command.

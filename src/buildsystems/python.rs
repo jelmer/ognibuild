@@ -760,7 +760,7 @@ impl BuildSystem for SetupPy {
             )?;
             Ok(())
         } else {
-            Err(Error::Unimplemented)
+            todo!("Install pyproject.toml projects without setup.py")
         }
     }
 
@@ -1026,16 +1026,8 @@ mod tests {
 
         let session = crate::session::plain::PlainSession::new();
         let installer = crate::installer::NullInstaller::new();
-        let target = InstallTarget {
-            scope: InstallationScope::User,
-            prefix: None,
-        };
         assert!(matches!(
             setup_py.test(&session, &installer),
-            Err(Error::Unimplemented)
-        ));
-        assert!(matches!(
-            setup_py.install(&session, &installer, &target),
             Err(Error::Unimplemented)
         ));
     }

@@ -242,7 +242,7 @@ impl BuildSystem for Octave {
         _session: &dyn Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Run Octave package tests")
     }
 
     fn build(
@@ -250,7 +250,7 @@ impl BuildSystem for Octave {
         _session: &dyn Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Build the Octave package")
     }
 
     fn clean(
@@ -267,7 +267,7 @@ impl BuildSystem for Octave {
         _installer: &dyn crate::installer::Installer,
         _install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Install the Octave package")
     }
 
     fn get_declared_dependencies(

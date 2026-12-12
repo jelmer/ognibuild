@@ -159,10 +159,10 @@ impl BuildSystem for Waf {
     /// * `_session` - Session to run commands in
     /// * `_installer` - Installer to use for installing dependencies
     ///
-    /// # Returns
-    /// Always returns Error::Unimplemented as cleaning is not implemented for Waf
+    /// # Panics
+    /// Panics until Ognibuild supports Waf cleaning.
     fn clean(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        Err(Error::Unimplemented)
+        todo!("Run waf clean")
     }
 
     /// Install the built software.
@@ -172,15 +172,15 @@ impl BuildSystem for Waf {
     /// * `_installer` - Installer to use for installing dependencies
     /// * `_install_target` - Target installation directory
     ///
-    /// # Returns
-    /// Always returns Error::Unimplemented as installation is not implemented for Waf
+    /// # Panics
+    /// Panics until Ognibuild supports Waf installation.
     fn install(
         &self,
         _session: &dyn Session,
         _installer: &dyn Installer,
         _install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), Error> {
-        Err(Error::Unimplemented)
+        todo!("Support waf install")
     }
 
     /// Get dependencies declared by this project.

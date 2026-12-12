@@ -91,7 +91,7 @@ impl BuildSystem for Bazel {
         _session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Run bazel clean")
     }
 
     fn install(
