@@ -61,9 +61,10 @@ struct ExecArgs {
 
     /// After the command, copy a file produced inside the session out to the
     /// host, given as "SESSION_PATH:HOST_PATH" (repeatable). A relative
-    /// SESSION_PATH is taken relative to the session's working directory. Useful
-    /// for retrieving output from a session that is otherwise isolated from the
-    /// host filesystem.
+    /// SESSION_PATH is taken relative to the session's working directory. A
+    /// relative HOST_PATH is taken relative to the directory ogni was started
+    /// in. Useful for retrieving output from a session that is otherwise
+    /// isolated from the host filesystem.
     #[clap(long = "copy-out", value_name = "SESSION_PATH:HOST_PATH")]
     copy_out: Vec<String>,
 
@@ -288,7 +289,8 @@ fn install_apt_build_deps(
 
 /// Copy a file produced inside the session out to the host, given a
 /// "SESSION_PATH:HOST_PATH" spec. A relative SESSION_PATH is resolved against
-/// the session's working directory.
+/// the session's working directory. A relative HOST_PATH is resolved against
+/// the directory ogni was started in.
 fn copy_out_of_session(session: &dyn Session, spec: &str) -> Result<(), Error> {
     let (session_path, host_path) = spec.split_once(':').ok_or_else(|| {
         Error::Other(format!(
@@ -661,7 +663,6 @@ fn main() -> Result<(), i32> {
     };
 
     session.chdir(project.internal_path()).unwrap();
-    std::env::set_current_dir(project.external_path()).unwrap();
 
     if !session.is_temporary() && matches!(args.command, Some(Command::Info)) {
         args.explain = true;
