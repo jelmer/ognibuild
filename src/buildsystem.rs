@@ -57,7 +57,8 @@ pub enum Error {
     /// Error from an IO operation.
     IoError(std::io::Error),
 
-    /// The requested operation is not implemented by this build system.
+    /// The selected build system does not support the requested operation.
+    /// Use `todo!()` for missing support in Ognibuild.
     Unimplemented,
 
     /// Generic error with a message.
@@ -855,7 +856,7 @@ impl BuildSystem for RunTests {
         _target_directory: &Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn test(&self, session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
@@ -871,11 +872,11 @@ impl BuildSystem for RunTests {
     }
 
     fn build(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn clean(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn install(
@@ -884,7 +885,7 @@ impl BuildSystem for RunTests {
         _installer: &dyn Installer,
         _install_target: &InstallTarget,
     ) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_dependencies(
@@ -892,7 +893,7 @@ impl BuildSystem for RunTests {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<(DependencyCategory, Box<dyn Dependency>)>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_outputs(
@@ -900,7 +901,7 @@ impl BuildSystem for RunTests {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<Box<dyn Output>>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

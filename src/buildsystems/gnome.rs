@@ -77,7 +77,7 @@ impl BuildSystem for GnomeShellExtension {
         _target_directory: &std::path::Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Package the extension with gnome-extensions pack")
     }
 
     fn test(
@@ -110,7 +110,7 @@ impl BuildSystem for GnomeShellExtension {
         _installer: &dyn crate::installer::Installer,
         _install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+        todo!("Install the extension with gnome-extensions install")
     }
 
     fn get_declared_dependencies(

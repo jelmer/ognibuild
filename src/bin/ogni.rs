@@ -734,7 +734,7 @@ fn main() -> Result<(), i32> {
             return Err(1);
         }
         Err(Error::Unimplemented) => {
-            log::info!("This command is not yet implemented.");
+            log::info!("The build system does not support this operation.");
             return Err(1);
         }
         Err(Error::Error(AnalyzedError::Unidentified { .. })) => {

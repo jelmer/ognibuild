@@ -542,7 +542,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         _target_directory: &std::path::Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
-        Err(crate::buildsystem::Error::Unimplemented)
+        todo!("Package CMake sources with CPack")
     }
 
     fn build(
@@ -628,7 +628,7 @@ impl crate::buildsystem::BuildSystem for CMake {
     }
 
     fn test(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        Err(Error::Unimplemented)
+        todo!("Run CMake tests with CTest")
     }
 
     fn get_declared_outputs(
