@@ -138,7 +138,7 @@ fn known_vague_dep_to_debian(name: &str) -> Option<&str> {
         // TODO(jelmer): Support resolving virtual packages
         "PythonLibs" => Some("libpython3-dev"),
         "PythonInterp" => Some("python3"),
-        "ZLIB" => Some("libz3-dev"),
+        "ZLIB" => Some("zlib1g-dev"),
         "Osmium" => Some("libosmium2-dev"),
         "glib" => Some("libglib2.0-dev"),
         "OpenGL" => Some("libgl-dev"),
@@ -346,7 +346,7 @@ mod tests {
             Some("libpython3-dev")
         );
         assert_eq!(known_vague_dep_to_debian("Python"), Some("libpython3-dev"));
-        assert_eq!(known_vague_dep_to_debian("ZLIB"), Some("libz3-dev"));
+        assert_eq!(known_vague_dep_to_debian("ZLIB"), Some("zlib1g-dev"));
         assert_eq!(known_vague_dep_to_debian("OpenGL"), Some("libgl-dev"));
         assert_eq!(known_vague_dep_to_debian("unknown_library"), None);
         assert_eq!(known_vague_dep_to_debian(""), None);
