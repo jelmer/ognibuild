@@ -90,7 +90,7 @@ impl Gradle {
                     lazy_regex::regex_is_match!(r"Task '(.*)' not found in root project '.*'\.", l)
                 }) =>
             {
-                unimplemented!("Task not found");
+                return Err(Error::Unimplemented);
             }
             other => other,
         }
