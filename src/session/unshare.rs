@@ -1441,6 +1441,49 @@ mod tests {
     }
 
     #[test]
+    fn test_session_path() {
+        let session = UnshareSession {
+            root: std::path::PathBuf::from("/fakechroot"),
+            _root_dir: None,
+            cwd: std::path::PathBuf::from("/"),
+            isolate_network: std::cell::Cell::new(true),
+        };
+        let path = |p: &str| crate::session::session_path(&session, Path::new(p));
+        assert_eq!(
+            path("/fakechroot/build/package"),
+            Path::new("/build/package")
+        );
+        assert_eq!(path("/fakechroot"), Path::new("/"));
+        assert_eq!(path("/srv/package"), Path::new("/srv/package"));
+        assert_eq!(path("package"), Path::new("package"));
+
+        let session = crate::session::plain::PlainSession::new();
+        assert_eq!(
+            crate::session::session_path(&session, Path::new("/srv/package")),
+            Path::new("/srv/package")
+        );
+
+        // A location reached through a symlink, with the project path resolved.
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path().join("root");
+        std::fs::create_dir_all(root.join("build/package")).unwrap();
+        std::os::unix::fs::symlink(&root, td.path().join("link")).unwrap();
+        let session = UnshareSession {
+            root: td.path().join("link"),
+            _root_dir: None,
+            cwd: std::path::PathBuf::from("/"),
+            isolate_network: std::cell::Cell::new(true),
+        };
+        assert_eq!(
+            crate::session::session_path(
+                &session,
+                &root.join("build/package").canonicalize().unwrap()
+            ),
+            Path::new("/build/package")
+        );
+    }
+
+    #[test]
     fn test_set_isolate_network() {
         let session = UnshareSession {
             root: std::path::PathBuf::from("/fakechroot"),
