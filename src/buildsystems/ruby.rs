@@ -4,6 +4,7 @@
 //! Ruby gems using the gem command.
 
 use crate::buildsystem::{guaranteed_which, BuildSystem, Error};
+use crate::installer::InstallationScope;
 use std::path::{Path, PathBuf};
 
 /// Ruby gem build system.
@@ -69,6 +70,35 @@ impl Gem {
         } else {
             None
         }
+    }
+
+    /// Build the gem from its gemspec into `<gemspec stem>.gem` and return that file name.
+    fn build_gem(&self, session: &dyn crate::session::Session) -> Result<String, Error> {
+        let mut gemspecs = Vec::new();
+        for entry in std::fs::read_dir(&self.path)? {
+            let name = entry?.file_name();
+            if Path::new(&name).extension().unwrap_or_default() == "gemspec" {
+                gemspecs.push(name);
+            }
+        }
+        gemspecs.sort();
+        let gemspec = match gemspecs.as_slice() {
+            [] => return Err(Error::Unimplemented),
+            [gemspec] => gemspec.to_str().ok_or_else(|| {
+                Error::Other(format!("Gemspec name is not valid UTF-8: {:?}", gemspec))
+            })?,
+            _ => {
+                return Err(Error::Other(format!(
+                    "More than one gemspec: {:?}",
+                    gemspecs
+                )))
+            }
+        };
+        let gemfile = format!("{}.gem", gemspec.trim_end_matches(".gemspec"));
+        session
+            .command(vec!["gem", "build", gemspec, "--output", &gemfile])
+            .run_detecting_problems()?;
+        Ok(gemfile)
     }
 }
 
@@ -136,33 +166,38 @@ impl BuildSystem for Gem {
     /// Run tests for this gem.
     ///
     /// # Arguments
-    /// * `_session` - Session to run commands in
+    /// * `session` - Session to run commands in
     /// * `_installer` - Installer to use for installing dependencies
     ///
-    /// # Returns
-    /// Always returns Error::Unimplemented as testing is not implemented for gems
+    /// # Panics
+    /// Ognibuild has yet to run the tests of a gem without a `Rakefile`.
     fn test(
         &self,
-        _session: &dyn crate::session::Session,
+        session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
-        Err(Error::Unimplemented)
+        if !session.exists(Path::new("Rakefile")) {
+            todo!("Run gem tests without a Rakefile");
+        }
+        session.command(vec!["rake"]).run_detecting_problems()?;
+        Ok(())
     }
 
     /// Build this gem.
     ///
     /// # Arguments
-    /// * `_session` - Session to run commands in
+    /// * `session` - Session to run commands in
     /// * `_installer` - Installer to use for installing dependencies
     ///
-    /// # Panics
-    /// Ognibuild has yet to implement `gem build`.
+    /// # Returns
+    /// Ok on success, or Error::Unimplemented if there is no gemspec
     fn build(
         &self,
-        _session: &dyn crate::session::Session,
+        session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
-        todo!("Build the gem from its gemspec")
+        self.build_gem(session)?;
+        Ok(())
     }
 
     /// Clean build artifacts.
@@ -184,19 +219,36 @@ impl BuildSystem for Gem {
     /// Install the gem.
     ///
     /// # Arguments
-    /// * `_session` - Session to run commands in
+    /// * `session` - Session to run commands in
     /// * `_installer` - Installer to use for installing dependencies
-    /// * `_install_target` - Target installation directory
+    /// * `install_target` - Target installation directory
     ///
-    /// # Panics
-    /// Ognibuild has yet to implement `gem install`.
+    /// # Returns
+    /// Ok on success, or Error::Unimplemented if there is no gemspec or the
+    /// scope is vendor and there is no prefix
     fn install(
         &self,
-        _session: &dyn crate::session::Session,
+        session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
-        _install_target: &crate::buildsystem::InstallTarget,
+        install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), Error> {
-        todo!("Support gem install")
+        // A prefix wins over the scope: `ogni install --prefix` can get the user scope
+        // by default, and `--user-install` ignores `GEM_HOME`.
+        // One of the two flags is always passed, so a `gemrc` cannot change the choice.
+        let user_install = match (&install_target.prefix, install_target.scope) {
+            (Some(_), _) | (None, InstallationScope::Global) => "--no-user-install",
+            (None, InstallationScope::User) => "--user-install",
+            (None, InstallationScope::Vendor) => return Err(Error::Unimplemented),
+        };
+        let gemfile = self.build_gem(session)?;
+        let mut command =
+            session.command(vec!["gem", "install", "--local", user_install, &gemfile]);
+        if let Some(prefix) = install_target.prefix.as_ref() {
+            // Unlike `--install-dir`, this still finds dependencies outside the prefix.
+            command = command.setenv("GEM_HOME".to_owned(), prefix.display().to_string());
+        }
+        command.run_detecting_problems()?;
+        Ok(())
     }
 
     /// Get dependencies declared by this gem.
@@ -249,6 +301,7 @@ impl BuildSystem for Gem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Session;
 
     #[test]
     fn test_probe_gemspec() {
@@ -275,6 +328,72 @@ mod tests {
         let td = tempfile::tempdir().unwrap();
         std::fs::write(td.path().join("foo-1.0.gem"), b"").unwrap();
         assert!(Gem::probe(td.path()).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs ruby, gem, rake and Breezy"]
+    #[serial_test::serial(cwd)]
+    fn test_build_test_install() {
+        let mut session = crate::session::plain::PlainSession::new();
+        let installer = crate::installer::NullInstaller;
+        let td = tempfile::tempdir().unwrap();
+        session.chdir(td.path()).unwrap();
+        let gem = Gem::new(td.path().to_path_buf());
+        assert!(matches!(
+            gem.build(&session, &installer),
+            Err(Error::Unimplemented)
+        ));
+
+        std::fs::write(
+            td.path().join("hello.gemspec"),
+            "Gem::Specification.new { |s| s.name = 'hello'; s.version = '1.0'; s.summary = 'Hello'; s.authors = ['Hello']; s.files = ['hello.rb'] }",
+        )
+        .unwrap();
+        std::fs::write(td.path().join("hello.rb"), "").unwrap();
+        std::fs::write(td.path().join("Rakefile"), "task(:default) { touch 'ran' }").unwrap();
+        gem.build(&session, &installer).unwrap();
+        assert!(td.path().join("hello.gem").exists());
+        gem.test(&session, &installer).unwrap();
+        assert!(td.path().join("ran").exists());
+
+        let env = breezyshim::testing::TestEnv::new();
+        // Unless `~/.gem` exists, `Gem.user_dir` follows `XDG_DATA_HOME`,
+        // which `TestEnv` leaves as it is.
+        std::fs::create_dir(env.home_dir.join(".gem")).unwrap();
+        let prefix = td.path().join("prefix");
+        let target = crate::buildsystem::InstallTarget {
+            scope: InstallationScope::User,
+            prefix: Some(prefix.clone()),
+        };
+        gem.install(&session, &installer, &target).unwrap();
+        assert!(prefix.join("gems/hello-1.0/hello.rb").exists());
+        let target = crate::buildsystem::InstallTarget {
+            scope: InstallationScope::User,
+            prefix: None,
+        };
+        gem.install(&session, &installer, &target).unwrap();
+        let user_dir = session
+            .command(vec!["ruby", "-e", "print Gem.user_dir"])
+            .check_output()
+            .unwrap();
+        let user_dir = std::path::PathBuf::from(String::from_utf8(user_dir).unwrap());
+        assert!(user_dir.starts_with(&env.home_dir));
+        assert!(user_dir.join("gems/hello-1.0/hello.rb").exists());
+        std::mem::drop(env);
+        let target = crate::buildsystem::InstallTarget {
+            scope: InstallationScope::Vendor,
+            prefix: None,
+        };
+        assert!(matches!(
+            gem.install(&session, &installer, &target),
+            Err(Error::Unimplemented)
+        ));
+
+        std::fs::write(td.path().join("hello-java.gemspec"), "").unwrap();
+        assert!(matches!(
+            gem.build(&session, &installer),
+            Err(Error::Other(_))
+        ));
     }
 
     #[test]
