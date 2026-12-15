@@ -79,29 +79,23 @@ impl VagueDependency {
             }
             #[cfg(feature = "debian")]
             {
-                ret.push(Box::new(
-                    if let Some(minimum_version) = &self.minimum_version {
-                        DebianDependency::new_with_min_version(
-                            &self.name,
-                            &minimum_version.parse().unwrap(),
-                        )
-                    } else {
-                        DebianDependency::new(&self.name)
-                    },
-                ));
                 let devname = if lcname.starts_with("lib") {
                     format!("{}-dev", lcname)
                 } else {
                     format!("lib{}-dev", lcname)
                 };
-                ret.push(if let Some(minimum_version) = &self.minimum_version {
-                    Box::new(DebianDependency::new_with_min_version(
-                        &devname,
-                        &minimum_version.parse().unwrap(),
-                    ))
-                } else {
-                    Box::new(DebianDependency::new(&devname))
-                });
+                for name in [&self.name, &devname] {
+                    let relation = match &self.minimum_version {
+                        Some(minimum_version) => format!("{} (>= {})", name, minimum_version),
+                        None => name.to_string(),
+                    };
+                    // Not every name is a package name, such as "svn/subversion".
+                    if let Ok(relations) =
+                        relation.parse::<debian_control::lossless::relations::Relations>()
+                    {
+                        ret.push(Box::new(DebianDependency::from(relations)));
+                    }
+                }
             }
         }
         ret
@@ -324,6 +318,35 @@ mod tests {
 
         // Should not expand dependencies with spaces
         assert!(expanded.is_empty());
+    }
+
+    #[test]
+    fn test_vague_dependency_expand_not_a_package_name() {
+        let dep = VagueDependency::simple("svn/subversion");
+        assert_eq!(
+            format!("{:?}", dep.expand()),
+            format!(
+                "{:?}",
+                [
+                    &BinaryDependency::new("svn/subversion") as &dyn Dependency,
+                    &BinaryDependency::new("svn/subversion"),
+                    &PkgConfigDependency::new("svn/subversion", None),
+                ]
+            )
+        );
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_vague_dependency_expand_debian() {
+        let dep = VagueDependency::new("zlib", Some("1.2"));
+        let debian = dep
+            .expand()
+            .iter()
+            .filter_map(|d| d.as_any().downcast_ref::<DebianDependency>())
+            .map(|d| d.relation_string())
+            .collect::<Vec<_>>();
+        assert_eq!(debian, ["zlib (>= 1.2)", "libzlib-dev (>= 1.2)"]);
     }
 
     #[cfg(feature = "debian")]
