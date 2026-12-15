@@ -774,11 +774,11 @@ impl BuildSystem for Composer {
     }
 
     fn build(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn clean(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn install(
