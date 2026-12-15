@@ -73,7 +73,8 @@ impl<'a> AptFileFileSearcher<'a> {
             .command(vec![&CACHE_IS_EMPTY_PATH.to_str().unwrap()])
             .check_call()
         {
-            Ok(_) => Ok(true),
+            // is-cache-empty exits 0 when the cache is empty, 1 when it is not.
+            Ok(_) => Ok(false),
             Err(SessionError::CalledProcessError(status)) => {
                 if status.code() == Some(1) {
                     Ok(true)
