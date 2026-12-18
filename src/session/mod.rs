@@ -736,8 +736,10 @@ impl<'a> CommandBuilder<'a> {
 /// # Returns
 /// The full path to the executable if found, or None if not found
 pub fn which(session: &dyn Session, name: &str) -> Option<String> {
+    // `command -v` is part of every POSIX shell, while `which` is a separate
+    // program that minimal images lack. dash exits 127 when not found.
     let ret = match session.check_output(
-        vec!["which", name],
+        vec!["sh", "-c", "command -v \"$1\" || exit 1", "sh", name],
         Some(std::path::Path::new("/")),
         None,
         None,
@@ -992,6 +994,7 @@ mod tests {
         let session = super::plain::PlainSession::new();
         let which = super::which(&session, "ls");
         assert!(which.unwrap().ends_with("/ls"));
+        assert_eq!(super::which(&session, "this-does-not-exist"), None);
     }
 
     #[test]
