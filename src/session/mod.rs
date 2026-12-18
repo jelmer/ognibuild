@@ -727,6 +727,29 @@ impl<'a> CommandBuilder<'a> {
     }
 }
 
+/// Prints the first executable regular file called "$1" in PATH and exits 1
+/// if there is none, like debianutils' `which`: an empty PATH entry is the
+/// current directory, and an entry is printed as it is, even if relative.
+const WHICH_SCRIPT: &str = r#"set -f
+case $PATH in (*[!:]:) PATH="$PATH:" ;; esac
+case $1 in
+*/*)
+    [ -f "$1" ] && [ -x "$1" ] && printf '%s\n' "$1" && exit 0
+    ;;
+*)
+    IFS=:
+    for d in $PATH; do
+        [ -n "$d" ] || d=.
+        if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then
+            printf '%s\n' "$d/$1"
+            exit 0
+        fi
+    done
+    ;;
+esac
+exit 1
+"#;
+
 /// Find the path to an executable in the session's PATH.
 ///
 /// # Arguments
@@ -736,8 +759,10 @@ impl<'a> CommandBuilder<'a> {
 /// # Returns
 /// The full path to the executable if found, or None if not found
 pub fn which(session: &dyn Session, name: &str) -> Option<String> {
+    // `which` is a separate program that minimal images lack, so do what it
+    // does in sh.
     let ret = match session.check_output(
-        vec!["which", name],
+        vec!["sh", "-c", WHICH_SCRIPT, "sh", name],
         Some(std::path::Path::new("/")),
         None,
         None,
@@ -992,6 +1017,46 @@ mod tests {
         let session = super::plain::PlainSession::new();
         let which = super::which(&session, "ls");
         assert!(which.unwrap().ends_with("/ls"));
+        assert_eq!(super::which(&session, "this-does-not-exist"), None);
+        // A shell builtin with no program behind it.
+        assert_eq!(super::which(&session, "export"), None);
+        // A builtin that is also a program gives the program.
+        let echo = super::which(&session, "echo").unwrap();
+        assert!(echo.ends_with("/echo"));
+        assert!(std::path::Path::new("/").join(echo).is_file());
+        // A name with a slash is checked as it is.
+        assert_eq!(
+            super::which(&session, "/bin/sh"),
+            Some("/bin/sh".to_owned())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_which_script_path_entries() {
+        use super::Session;
+        use std::os::unix::fs::PermissionsExt;
+        let td = tempfile::tempdir().unwrap();
+        // A directory and a file that is not executable are skipped.
+        std::fs::create_dir_all(td.path().join("a/foo")).unwrap();
+        std::fs::create_dir(td.path().join("b")).unwrap();
+        for (name, mode) in [("b/foo", 0o644), ("foo", 0o755)] {
+            let path = td.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let session = super::plain::PlainSession::new();
+        let run = |path: &str| {
+            let env = std::collections::HashMap::from([("PATH".to_owned(), path.to_owned())]);
+            let argv = vec!["/bin/sh", "-c", super::WHICH_SCRIPT, "sh", "foo"];
+            session.check_output(argv, Some(td.path()), None, Some(env))
+        };
+        // An empty entry is the current directory, printed as it is.
+        assert_eq!(run("a:b:").unwrap(), b"./foo\n");
+        assert!(matches!(
+            run("a:b"),
+            Err(super::Error::CalledProcessError(status)) if status.code() == Some(1)
+        ));
     }
 
     #[test]

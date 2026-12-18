@@ -76,13 +76,7 @@ impl Dependency for BinaryDependency {
     }
 
     fn present(&self, session: &dyn Session) -> bool {
-        session
-            .command(vec!["which", &self.binary_name])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .run()
-            .unwrap()
-            .success()
+        crate::session::which(session, &self.binary_name).is_some()
     }
 
     fn project_present(&self, _session: &dyn Session) -> bool {
