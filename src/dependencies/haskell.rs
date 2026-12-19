@@ -66,14 +66,14 @@ impl Dependency for HaskellPackageDependency {
         "haskell-package"
     }
 
-    fn present(&self, session: &dyn Session) -> bool {
+    fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         // TODO: Check version
-        ghc_pkg_list(session)
+        Ok(ghc_pkg_list(session)
             .iter()
-            .any(|(name, _version)| name == &self.package)
+            .any(|(name, _version)| name == &self.package))
     }
 
-    fn project_present(&self, _session: &dyn Session) -> bool {
+    fn project_present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         todo!()
     }
     fn as_any(&self) -> &dyn std::any::Any {
