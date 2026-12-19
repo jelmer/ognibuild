@@ -443,6 +443,14 @@ impl BuildSystem for Make {
     > {
         // TODO(jelmer): Split out the perl-specific stuff?
         let mut ret = vec![];
+        for name in ["configure.ac", "configure.in"] {
+            let configure_ac = self.path.join(name);
+            if configure_ac.exists() {
+                let text = std::fs::read_to_string(&configure_ac)?;
+                ret.extend(crate::dependencies::autoconf::declared_deps_from_configure_ac(&text));
+                break;
+            }
+        }
         let meta_yml = self.path.join("META.yml");
         if meta_yml.exists() {
             let mut f = std::fs::File::open(meta_yml).unwrap();
@@ -718,6 +726,33 @@ check:
         assert_eq!(
             (dep.name.as_str(), dep.minimum_version.as_deref()),
             ("CMake", Some("3.10"))
+        );
+    }
+
+    /// Build dependencies are read from configure.ac. Without this an autotools
+    /// tree reported no dependencies at all, so a build in a clean chroot failed
+    /// for want of pkg-config and the libraries configure probes for.
+    #[test]
+    fn test_declared_dependencies_from_configure_ac() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(
+            td.path().join("configure.ac"),
+            b"AC_INIT([x],[1])\nPKG_CHECK_MODULES(EV, [libevent >= 2])\nAC_CHECK_LIB(m, fmod)\n",
+        )
+        .unwrap();
+        let session = crate::session::plain::PlainSession::new();
+        let deps = Make::new(td.path())
+            .get_declared_dependencies(&session, None)
+            .unwrap();
+        assert_eq!(
+            vec![
+                "pkg-config".to_string(),
+                "binary".to_string(),
+                "library".to_string()
+            ],
+            deps.iter()
+                .map(|(_, d)| d.family().to_string())
+                .collect::<Vec<_>>()
         );
     }
 
