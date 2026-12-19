@@ -41,10 +41,10 @@ pub struct Make {
 }
 
 /// Check if a Makefile exists in the current directory.
-fn makefile_exists(session: &dyn Session) -> bool {
-    session.exists(Path::new("Makefile"))
-        || session.exists(Path::new("GNUmakefile"))
-        || session.exists(Path::new("makefile"))
+fn makefile_exists(session: &dyn Session, dir: &Path) -> bool {
+    session.exists(&dir.join("Makefile"))
+        || session.exists(&dir.join("GNUmakefile"))
+        || session.exists(&dir.join("makefile"))
 }
 
 impl Make {
@@ -82,22 +82,18 @@ impl Make {
         _installer: &dyn Installer,
         prefix: Option<&Path>,
     ) -> Result<(), Error> {
-        // `self.path` is the project's host-side path (detection runs on the
-        // external dir), used for host filesystem reads like `shebang_binary`.
-        // Commands and `session.exists`/`read_dir` operate inside the session,
-        // which is already chdir'd to the project, so they use the session's cwd
-        // (its in-session project dir) rather than the host path; under an
-        // unshare session the two differ and mixing them silently skips the
-        // configure steps (and panics in the qmake `read_dir`).
-        let sdir = session.pwd().to_path_buf();
-        if self.kind == Kind::MakefilePL && !makefile_exists(session) {
+        // `self.path` is the project's host-side path, used for host filesystem
+        // reads like `shebang_binary`. Commands and `session.exists`/`read_dir`
+        // run inside the session, so they use the project path as seen there.
+        let sdir = crate::session::session_path(session, &self.path);
+        if self.kind == Kind::MakefilePL && !makefile_exists(session, &sdir) {
             session
                 .command(vec!["perl", "Makefile.PL"])
                 .cwd(&sdir)
                 .run_detecting_problems()?;
         }
 
-        if !makefile_exists(session) && !session.exists(&sdir.join("configure")) {
+        if !makefile_exists(session, &sdir) && !session.exists(&sdir.join("configure")) {
             if session.exists(&sdir.join("autogen.sh")) {
                 if shebang_binary(&self.path.join("autogen.sh"))
                     .unwrap()
@@ -139,7 +135,7 @@ impl Make {
             }
         }
 
-        if !makefile_exists(session) && session.exists(&sdir.join("configure")) {
+        if !makefile_exists(session, &sdir) && session.exists(&sdir.join("configure")) {
             let args = [
                 vec!["./configure".to_string()],
                 if let Some(p) = prefix {
@@ -155,7 +151,7 @@ impl Make {
                 .run_detecting_problems()?;
         }
 
-        if !makefile_exists(session)
+        if !makefile_exists(session, &sdir)
             && session
                 .read_dir(&sdir)
                 .unwrap()
@@ -212,11 +208,12 @@ impl Make {
             )
         }
 
-        let build_path = self.path.join("build");
+        let path = crate::session::session_path(session, &self.path);
+        let build_path = path.join("build");
         let cwd = if session.exists(&build_path.join("Makefile")) {
             &build_path
         } else {
-            &self.path
+            &path
         };
 
         let args = [vec!["make"], args, NO_REGEN_MAKE_VARS.to_vec()].concat();
@@ -244,7 +241,7 @@ impl Make {
                         .map(|x| x.as_str())
                         .collect(),
                     )
-                    .cwd(&self.path)
+                    .cwd(&path)
                     .run_detecting_problems()?;
                 session.command(args).cwd(cwd).run_detecting_problems()
             }
@@ -256,7 +253,7 @@ impl Make {
             {
                 session
                     .command(vec!["./config"])
-                    .cwd(&self.path)
+                    .cwd(&path)
                     .run_detecting_problems()?;
                 session.command(args).cwd(cwd).run_detecting_problems()
             }
@@ -502,13 +499,14 @@ impl CMake {
         session: &dyn Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
-        let build_path = self.path.join(&self.builddir);
+        let path = crate::session::session_path(session, &self.path);
+        let build_path = path.join(&self.builddir);
         if !session.exists(&build_path) {
             session.mkdir(&build_path)?;
         }
         match session
             .command(vec!["cmake", ".", &format!("-B{}", self.builddir)])
-            .cwd(&self.path)
+            .cwd(&path)
             .run_detecting_problems()
         {
             Ok(_) => Ok(()),
@@ -553,7 +551,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         self.setup(session, installer)?;
         session
             .command(vec!["cmake", "--build", &self.builddir])
-            .cwd(&self.path)
+            .cwd(&crate::session::session_path(session, &self.path))
             .run_detecting_problems()?;
         Ok(())
     }
@@ -567,7 +565,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         self.setup(session, installer)?;
         session
             .command(vec!["cmake", "--install", &self.builddir])
-            .cwd(&self.path)
+            .cwd(&crate::session::session_path(session, &self.path))
             .run_detecting_problems()?;
         Ok(())
     }
@@ -587,7 +585,7 @@ impl crate::buildsystem::BuildSystem for CMake {
                 "--target",
                 "clean",
             ])
-            .cwd(&self.path)
+            .cwd(&crate::session::session_path(session, &self.path))
             .run_detecting_problems()?;
         Ok(())
     }
@@ -654,9 +652,9 @@ mod tests {
         let mut session = crate::session::plain::PlainSession::new();
         let td = tempfile::tempdir().unwrap();
         session.chdir(td.path()).unwrap();
-        assert!(!makefile_exists(&session));
+        assert!(!makefile_exists(&session, td.path()));
         std::fs::write(td.path().join("Makefile"), b"").unwrap();
-        assert!(makefile_exists(&session));
+        assert!(makefile_exists(&session, td.path()));
     }
 
     #[test]
@@ -732,5 +730,20 @@ check:
         Make::new(td.path())
             .configure(&session, &crate::installer::NullInstaller)
             .unwrap();
+    }
+
+    #[test]
+    fn test_setup_runs_configure_in_project_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let session = crate::session::plain::PlainSession::new();
+        let td = tempfile::tempdir().unwrap();
+        let configure = td.path().join("configure");
+        std::fs::write(&configure, "#!/bin/sh\ntouch Makefile\n").unwrap();
+        std::fs::set_permissions(&configure, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(session.pwd(), td.path());
+        Make::new(td.path())
+            .setup(&session, &crate::installer::NullInstaller, None)
+            .unwrap();
+        assert!(td.path().join("Makefile").exists());
     }
 }
