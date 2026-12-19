@@ -218,7 +218,7 @@ impl<'a> BuildFixer<InstallerError> for MinimumAutoconfFixer<'a> {
             }
             std::fs::write(
                 self.session.external_path(std::path::Path::new(name)),
-                lines.concat(),
+                lines.join("\n") + "\n",
             )
             .unwrap();
             return Ok(true);
@@ -464,6 +464,32 @@ mod tests {
         let result = fixer.fix(&problem);
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), false);
+    }
+
+    #[test]
+    fn test_minimum_autoconf_fixer() {
+        let td = tempfile::tempdir().unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(td.path()).unwrap();
+        let fixer = MinimumAutoconfFixer::new(&session);
+        let problem = MinimumAutoconfTooOld {
+            minimum_version: "2.64".to_string(),
+        };
+        let path = td.path().join("configure.ac");
+
+        std::fs::write(&path, "dnl Comment\nAC_PREREQ([2.59])\nAC_INIT\n").unwrap();
+        assert!(fixer.fix(&problem).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "dnl Comment\nAC_PREREQ(2.64)\nAC_INIT\n"
+        );
+
+        std::fs::write(&path, "AC_INIT\nAC_OUTPUT\n").unwrap();
+        assert!(fixer.fix(&problem).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "AC_PREREQ(2.64)\nAC_INIT\nAC_OUTPUT\n"
+        );
     }
 
     /// An installer whose own command is not installed.
