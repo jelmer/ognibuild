@@ -38,11 +38,17 @@ pub struct DistCatcher {
 
 impl DistCatcher {
     /// Create a new DistCatcher to monitor the specified directories.
+    ///
+    /// A directory does not have to exist yet; the build may create it.
     pub fn new(directories: Vec<PathBuf>) -> Self {
         Self {
             directories: directories
                 .iter()
-                .map(|d| d.canonicalize().unwrap())
+                .map(|d| match d.canonicalize() {
+                    Ok(p) => p,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => d.clone(),
+                    Err(e) => panic!("unable to resolve {}: {}", d.display(), e),
+                })
                 .collect(),
             files: std::sync::Mutex::new(Vec::new()),
             start_time: std::time::SystemTime::now(),
@@ -68,7 +74,14 @@ impl DistCatcher {
                 .iter()
                 .map(|d| {
                     let mut map = HashMap::new();
-                    for entry in d.read_dir().unwrap() {
+                    let entries = match d.read_dir() {
+                        Ok(entries) => entries,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            return (d.clone(), map)
+                        }
+                        Err(e) => panic!("unable to list {}: {}", d.display(), e),
+                    };
+                    for entry in entries {
                         let entry = entry.unwrap();
                         map.insert(entry.path(), entry);
                     }
@@ -182,6 +195,19 @@ mod tests {
 
         let found = catcher.find_files();
         assert_eq!(found, Some(tarball.canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn test_find_files_in_directory_created_later() {
+        let td = tempfile::tempdir().unwrap();
+        let dist = td.path().join("dist");
+        let mut catcher = DistCatcher::new(vec![dist.clone()]);
+        catcher.start();
+        std::fs::create_dir(&dist).unwrap();
+        let tarball = dist.join("project-1.0.tar.gz");
+        touch(&tarball);
+
+        assert_eq!(catcher.find_files(), Some(tarball));
     }
 
     #[test]
