@@ -39,9 +39,11 @@ pub struct DistCatcher {
 impl DistCatcher {
     /// Create a new DistCatcher to monitor the specified directories.
     ///
-    /// A directory does not have to exist yet; the build may create it.
+    /// A directory does not have to exist yet; the build may create it. The
+    /// files that are already there are recorded, so that only files that
+    /// appear or change afterwards are picked up.
     pub fn new(directories: Vec<PathBuf>) -> Self {
-        Self {
+        let mut catcher = Self {
             directories: directories
                 .iter()
                 .map(|d| match d.canonicalize() {
@@ -53,7 +55,9 @@ impl DistCatcher {
             files: std::sync::Mutex::new(Vec::new()),
             start_time: std::time::SystemTime::now(),
             existing_files: None,
-        }
+        };
+        catcher.start();
+        catcher
     }
 
     /// Create a DistCatcher with default directory locations.
@@ -148,6 +152,9 @@ impl DistCatcher {
     ///
     /// Returns the filename of the copied file if successful.
     pub fn copy_single(&self, target_dir: &Path) -> Result<Option<OsString>, std::io::Error> {
+        if self.files.lock().unwrap().is_empty() {
+            self.find_files();
+        }
         for path in self.files.lock().unwrap().iter() {
             match std::fs::copy(path, target_dir.join(path.file_name().unwrap())) {
                 Ok(_) => return Ok(Some(path.file_name().unwrap().into())),
@@ -267,6 +274,19 @@ mod tests {
         let tarball = td.path().join("project-1.0.tar.gz");
         touch(&tarball);
         catcher.find_files();
+
+        let target = tempfile::tempdir().unwrap();
+        let copied = catcher.copy_single(target.path()).unwrap();
+        assert_eq!(copied, Some(OsString::from("project-1.0.tar.gz")));
+        assert!(target.path().join("project-1.0.tar.gz").exists());
+    }
+
+    #[test]
+    fn test_copy_single_finds_new_file() {
+        let td = tempfile::tempdir().unwrap();
+        let catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
+        let tarball = td.path().join("project-1.0.tar.gz");
+        touch(&tarball);
 
         let target = tempfile::tempdir().unwrap();
         let copied = catcher.copy_single(target.path()).unwrap();
