@@ -685,6 +685,33 @@ check:
         std::mem::drop(td);
     }
 
+    #[test]
+    fn test_dist() {
+        let td = tempfile::tempdir().unwrap();
+        let project = td.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(
+            project.join("Makefile"),
+            "dist:\n\ttar czf foo-1.0.tar.gz Makefile\n",
+        )
+        .unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(&project).unwrap();
+        let make = Make::probe(&project).expect("make");
+
+        let target = tempfile::tempdir().unwrap();
+        let name = make
+            .dist(
+                &session,
+                &crate::installer::NullInstaller,
+                target.path(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(name, std::ffi::OsString::from("foo-1.0.tar.gz"));
+        assert!(target.path().join("foo-1.0.tar.gz").exists());
+    }
+
     /// An autotools tree (configure.ac, no Makefile) is detected as Autoconf.
     /// It must be configured before running `make`; before that fix a bare
     /// `make` failed with "no makefile found".
