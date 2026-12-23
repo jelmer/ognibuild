@@ -46,9 +46,12 @@ fn dist_fixers<'a>(
 /// * `log_manager` - Log manager for capturing output
 /// * `version` - Optional version to use for the package
 /// * `quiet` - Whether to suppress output
+/// * `dep_server_url` - Optional URL of a dependency server to resolve missing
+///   dependencies with
 ///
 /// # Returns
 /// The filename of the created distribution package
+#[allow(clippy::too_many_arguments)]
 pub fn dist(
     session: &mut dyn Session,
     export_directory: &Path,
@@ -57,6 +60,7 @@ pub fn dist(
     log_manager: &mut dyn LogManager,
     version: Option<&str>,
     quiet: bool,
+    dep_server_url: Option<&url::Url>,
 ) -> Result<OsString, Error> {
     session.chdir(reldir)?;
 
@@ -68,7 +72,7 @@ pub fn dist(
     // TODO(jelmer): use scan_buildsystems to also look in subdirectories
     let buildsystems = detect_buildsystems(export_directory);
     let scope = auto_installation_scope(session);
-    let installer = auto_installer(session, scope, None);
+    let installer = auto_installer(session, scope, dep_server_url);
     let fixers = dist_fixers(session, installer.as_ref(), scope);
 
     // Some things want to write to the user's home directory, e.g. pip caches in ~/.cache
@@ -126,6 +130,7 @@ pub fn create_dist<T: crate::vcs::DupableTree>(
         log_manager,
         version,
         false,
+        None,
     )
 }
 
