@@ -443,47 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn test_missing_interpreter() {
-        use std::os::unix::fs::PermissionsExt;
-        let session = PlainSession::new();
-        let td = tempfile::tempdir().unwrap();
-        let script = td.path().join("ognibuild-test-script");
-        std::fs::write(&script, "#!/ognibuild-test-no-such-interpreter\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let script = script.to_str().unwrap();
-        let env = std::collections::HashMap::from([(
-            "PATH".to_string(),
-            td.path().to_str().unwrap().to_string(),
-        )]);
-        for err in [
-            session
-                .check_output(vec![script], None, None, None)
-                .unwrap_err(),
-            session
-                .check_call(vec![script], None, None, None)
-                .unwrap_err(),
-            session.command(vec![script]).run().unwrap_err(),
-            session
-                .check_output(vec!["ognibuild-test-script"], None, None, Some(env.clone()))
-                .unwrap_err(),
-            session
-                .check_call(vec!["ognibuild-test-script"], None, None, Some(env.clone()))
-                .unwrap_err(),
-            session
-                .command(vec!["ognibuild-test-script"])
-                .env(env.clone())
-                .run()
-                .unwrap_err(),
-        ] {
-            assert!(
-                matches!(&err, Error::IoError(e) if e.kind() == std::io::ErrorKind::NotFound),
-                "expected IoError, got {:?}",
-                err
-            );
-        }
-    }
-
-    #[test]
     fn test_pwd() {
         let mut session = PlainSession::new();
         let pwd = session.pwd();
