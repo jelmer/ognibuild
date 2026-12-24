@@ -212,11 +212,14 @@ impl Make {
             )
         }
 
-        let build_path = self.path.join("build");
+        // As in `setup`: commands run inside the session, where the project is
+        // the session's cwd rather than the host-side `self.path`.
+        let sdir = session.pwd().to_path_buf();
+        let build_path = sdir.join("build");
         let cwd = if session.exists(&build_path.join("Makefile")) {
             &build_path
         } else {
-            &self.path
+            &sdir
         };
 
         let args = [vec!["make"], args, NO_REGEN_MAKE_VARS.to_vec()].concat();
@@ -244,7 +247,7 @@ impl Make {
                         .map(|x| x.as_str())
                         .collect(),
                     )
-                    .cwd(&self.path)
+                    .cwd(&sdir)
                     .run_detecting_problems()?;
                 session.command(args).cwd(cwd).run_detecting_problems()
             }
@@ -256,7 +259,7 @@ impl Make {
             {
                 session
                     .command(vec!["./config"])
-                    .cwd(&self.path)
+                    .cwd(&sdir)
                     .run_detecting_problems()?;
                 session.command(args).cwd(cwd).run_detecting_problems()
             }
@@ -502,13 +505,13 @@ impl CMake {
         session: &dyn Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
-        let build_path = self.path.join(&self.builddir);
+        let build_path = session.pwd().join(&self.builddir);
         if !session.exists(&build_path) {
             session.mkdir(&build_path)?;
         }
         match session
             .command(vec!["cmake", ".", &format!("-B{}", self.builddir)])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()
         {
             Ok(_) => Ok(()),
@@ -553,7 +556,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         self.setup(session, installer)?;
         session
             .command(vec!["cmake", "--build", &self.builddir])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()?;
         Ok(())
     }
@@ -567,7 +570,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         self.setup(session, installer)?;
         session
             .command(vec!["cmake", "--install", &self.builddir])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()?;
         Ok(())
     }
@@ -587,7 +590,7 @@ impl crate::buildsystem::BuildSystem for CMake {
                 "--target",
                 "clean",
             ])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()?;
         Ok(())
     }
@@ -683,6 +686,25 @@ check:
             .unwrap();
 
         std::mem::drop(td);
+    }
+
+    /// The project is detected at its host-side path, but make has to run in
+    /// the session's copy of it.
+    #[test]
+    fn test_runs_in_session_directory() {
+        let host = tempfile::tempdir().unwrap();
+        std::fs::write(host.path().join("Makefile"), "all:\n\ttouch built\n").unwrap();
+        let make = Make::probe(host.path()).expect("make");
+
+        let inside = tempfile::tempdir().unwrap();
+        std::fs::copy(host.path().join("Makefile"), inside.path().join("Makefile")).unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(inside.path()).unwrap();
+        std::mem::drop(host);
+
+        make.build(&session, &crate::installer::NullInstaller)
+            .unwrap();
+        assert!(inside.path().join("built").exists());
     }
 
     #[test]
