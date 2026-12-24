@@ -356,22 +356,37 @@ impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::Mi
     }
 }
 
+/// Exit with status 0 if the module named by the first argument can be
+/// imported, and 1 otherwise.
+///
+/// pkgutil.find_loader is only used on Python 2; it was removed in 3.14.
+const MODULE_PRESENT_SCRIPT: &str = r#"
+import sys
+try:
+    from importlib.util import find_spec
+except ImportError:
+    from pkgutil import find_loader as find_spec
+try:
+    found = find_spec(sys.argv[1]) is not None
+except ImportError:
+    # The package containing the module is missing.
+    found = False
+sys.exit(0 if found else 1)
+"#;
+
 impl Dependency for PythonModuleDependency {
     fn family(&self) -> &'static str {
         "python-module"
     }
 
     fn present(&self, session: &dyn Session) -> bool {
-        let cmd = [
-            self.python_executable().to_string(),
-            "-c".to_string(),
-            format!(
-                r#"import pkgutil; exit(0 if pkgutil.find_loader("{}") else 1)"#,
-                self.module
-            ),
-        ];
         session
-            .command(cmd.iter().map(|s| s.as_str()).collect())
+            .command(vec![
+                self.python_executable(),
+                "-c",
+                MODULE_PRESENT_SCRIPT,
+                &self.module,
+            ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .run()
@@ -1445,6 +1460,24 @@ impl crate::dependencies::debian::IntoDebianDependency for PythonDependency {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_python_module_present() {
+        let session = crate::session::plain::PlainSession::new();
+        if session
+            .command(vec!["python3", "--version"])
+            .stdout(std::process::Stdio::null())
+            .run()
+            .is_err()
+        {
+            return;
+        }
+        assert!(PythonModuleDependency::simple("json").present(&session));
+        assert!(PythonModuleDependency::simple("json.decoder").present(&session));
+        assert!(!PythonModuleDependency::simple("json.nonexistent").present(&session));
+        assert!(!PythonModuleDependency::simple("nonexistent_module").present(&session));
+        assert!(!PythonModuleDependency::simple("nonexistent_module.sub").present(&session));
+    }
 
     #[test]
     fn test_paths() {
