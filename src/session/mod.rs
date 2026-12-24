@@ -381,6 +381,24 @@ pub trait Session {
     }
 }
 
+/// Path inside `session` of a file given by its path outside it.
+///
+/// This is the inverse of [`Session::external_path`]. Paths that are not below
+/// the session's location are returned unchanged.
+pub fn internal_path(session: &dyn Session, external: &std::path::Path) -> std::path::PathBuf {
+    internal_path_below(&session.location(), external)
+}
+
+fn internal_path_below(
+    location: &std::path::Path,
+    external: &std::path::Path,
+) -> std::path::PathBuf {
+    match external.strip_prefix(location) {
+        Ok(rest) => std::path::Path::new("/").join(rest),
+        Err(_) => external.to_path_buf(),
+    }
+}
+
 /// Run `f` with the session's network access enabled, restoring the previous
 /// isolation state afterwards.
 ///
@@ -970,6 +988,36 @@ fn run_single_line(
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn test_internal_path_below() {
+        assert_eq!(
+            super::internal_path_below(
+                Path::new("/srv/tmp/.tmpAbCd"),
+                Path::new("/srv/tmp/.tmpAbCd/build/project/meson.build")
+            ),
+            PathBuf::from("/build/project/meson.build")
+        );
+        assert_eq!(
+            super::internal_path_below(Path::new("/srv/tmp/.tmpAbCd"), Path::new("/home/user")),
+            PathBuf::from("/home/user")
+        );
+        assert_eq!(
+            super::internal_path_below(Path::new("/"), Path::new("/home/user/project")),
+            PathBuf::from("/home/user/project")
+        );
+    }
+
+    #[test]
+    fn test_internal_path_plain() {
+        let session = super::plain::PlainSession::new();
+        assert_eq!(
+            super::internal_path(&session, Path::new("/home/user/project")),
+            PathBuf::from("/home/user/project")
+        );
+    }
+
     #[test]
     fn test_get_user() {
         let session = super::plain::PlainSession::new();
