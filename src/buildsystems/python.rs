@@ -66,6 +66,26 @@ fn load_toml(path: &Path) -> Result<pyproject_toml::PyProjectToml, PyErr> {
     }
 }
 
+/// Whether the contents of a pyproject.toml describe a Python project.
+///
+/// Many projects in other languages carry a pyproject.toml that only holds
+/// settings for tools such as pylint or black.
+fn pyproject_declares_project(text: &str) -> bool {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        // Leave it to SetupPy::new to report the syntax error.
+        return true;
+    };
+    if table.contains_key("project") || table.contains_key("build-system") {
+        return true;
+    }
+    // Poetry and flit kept the project metadata in their own tool table
+    // before PEP 621.
+    table
+        .get("tool")
+        .and_then(|tool| tool.as_table())
+        .is_some_and(|tool| tool.contains_key("poetry") || tool.contains_key("flit"))
+}
+
 #[derive(Debug)]
 /// A wrapper around a Python setup.cfg configuration file.
 ///
@@ -422,11 +442,29 @@ impl SetupPy {
             log::debug!("Found setup.py, assuming python project.");
             return Some(Box::new(Self::new(path)));
         }
-        if path.join("pyproject.toml").exists() {
+        let pyproject = match std::fs::read_to_string(path.join("pyproject.toml")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => panic!("Error reading pyproject.toml: {}", e),
+        };
+        if pyproject_declares_project(&pyproject) {
             log::debug!("Found pyproject.toml, assuming python project.");
             return Some(Box::new(Self::new(path)));
         }
-        None
+        // The build falls back to setuptools, which reads its metadata from
+        // setup.cfg.
+        match std::fs::read_to_string(path.join("setup.cfg")) {
+            Ok(text) if text.lines().any(|line| line.trim() == "[metadata]") => {
+                log::debug!("Found setup.cfg with metadata, assuming python project.");
+                Some(Box::new(Self::new(path)))
+            }
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::debug!("pyproject.toml only configures tools, not a python project.");
+                None
+            }
+            Err(e) => panic!("Error reading setup.cfg: {}", e),
+        }
     }
 
     fn extract_setup_direct(&self) -> Result<Distribution, Error> {
@@ -1030,6 +1068,68 @@ mod tests {
             setup_py.test(&session, &installer),
             Err(Error::Unimplemented)
         ));
+    }
+
+    #[test]
+    fn test_pyproject_declares_project() {
+        assert!(pyproject_declares_project("[project]\nname = \"demo\"\n"));
+        assert!(pyproject_declares_project(
+            "[build-system]\nrequires = [\"setuptools\"]\n"
+        ));
+        assert!(pyproject_declares_project(
+            "[tool.poetry]\nname = \"demo\"\n"
+        ));
+        assert!(pyproject_declares_project(
+            "[tool.flit.metadata]\nmodule = \"demo\"\n"
+        ));
+        assert!(!pyproject_declares_project(
+            "[tool.pylint.basic]\ngood-names-rgxs = []\n\n[tool.black]\nline-length = 88\n"
+        ));
+        assert!(!pyproject_declares_project(""));
+    }
+
+    #[test]
+    fn test_probe_ignores_tool_configuration() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+        fs::write(
+            path.join("pyproject.toml"),
+            "[tool.pylint.imports]\ndeprecated-modules = [\"dns.resolver\"]\n",
+        )
+        .unwrap();
+        assert!(SetupPy::probe(path).is_none());
+
+        fs::write(path.join("setup.cfg"), "[flake8]\nmax-line-length = 88\n").unwrap();
+        assert!(SetupPy::probe(path).is_none());
+
+        fs::write(path.join("setup.cfg"), "[metadata]\nname = demo\n").unwrap();
+        assert!(SetupPy::probe(path).is_some());
+        fs::remove_file(path.join("setup.cfg")).unwrap();
+
+        fs::write(
+            path.join("pyproject.toml"),
+            "[project]\nname = \"demo\"\nversion = \"1.0\"\n",
+        )
+        .unwrap();
+        assert!(SetupPy::probe(path).is_some());
+    }
+
+    #[test]
+    fn test_detect_c_project_with_python_tool_configuration() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+        fs::write(
+            path.join("pyproject.toml"),
+            "[tool.pylint.main]\nignore-paths = [\".git\"]\n",
+        )
+        .unwrap();
+        fs::write(path.join("meson.build"), "project('demo', 'c')\n").unwrap();
+
+        let names = crate::buildsystem::detect_buildsystems(path)
+            .iter()
+            .map(|bs| bs.name().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["meson"]);
     }
 
     #[test]
