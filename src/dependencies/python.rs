@@ -358,14 +358,9 @@ impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::Mi
 
 /// Exit with status 0 if the module named by the first argument can be
 /// imported, and 1 otherwise.
-///
-/// pkgutil.find_loader is only used on Python 2; it was removed in 3.14.
 const MODULE_PRESENT_SCRIPT: &str = r#"
 import sys
-try:
-    from importlib.util import find_spec
-except ImportError:
-    from pkgutil import find_loader as find_spec
+from importlib.util import find_spec
 try:
     found = find_spec(sys.argv[1]) is not None
 except ImportError:
