@@ -70,11 +70,7 @@ fn load_toml(path: &Path) -> Result<pyproject_toml::PyProjectToml, PyErr> {
 ///
 /// Many projects in other languages carry a pyproject.toml that only holds
 /// settings for tools such as pylint or black.
-fn pyproject_declares_project(text: &str) -> bool {
-    let Ok(table) = text.parse::<toml::Table>() else {
-        // Leave it to SetupPy::new to report the syntax error.
-        return true;
-    };
+fn pyproject_declares_project(table: &toml::Table) -> bool {
     if table.contains_key("project") || table.contains_key("build-system") {
         return true;
     }
@@ -162,27 +158,32 @@ impl SetupCfgSection {
     }
 }
 
+fn setup_cfg_has_section_raw(py: Python<'_>, path: &Path, section: &str) -> PyResult<bool> {
+    let parser = py.import("configparser")?.call_method0("RawConfigParser")?;
+    parser.call_method1("read", (path, "utf-8"))?;
+    parser.call_method1("has_section", (section,))?.extract()
+}
+
 fn load_setup_cfg(path: &Path) -> Result<Option<SetupCfg>, PyErr> {
+    let p = path.join("setup.cfg");
+    if !p.exists() {
+        return Ok(None);
+    }
+
     Python::attach(|py| {
         let m = py.import("setuptools.config.setupcfg")?;
         let read_configuration = m.getattr("read_configuration")?;
 
-        let p = path.join("setup.cfg");
-
-        if p.exists() {
-            let config = read_configuration.call1((p.as_path(),))?;
-            // read_configuration keeps only metadata and options; add the other sections, e.g. tool:pytest.
-            let parser = py.import("configparser")?.call_method0("RawConfigParser")?;
-            parser.call_method1("read", (p.as_path(), "utf-8"))?;
-            for section in parser.call_method0("sections")?.try_iter()? {
-                let section = section?;
-                let items = parser.call_method1("items", (&section,))?;
-                config.call_method1("setdefault", (section, PyDict::from_sequence(&items)?))?;
-            }
-            Ok(Some(SetupCfg(config.unbind())))
-        } else {
-            Ok(None)
+        let config = read_configuration.call1((p.as_path(),))?;
+        // read_configuration keeps only metadata and options; add the other sections, e.g. tool:pytest.
+        let parser = py.import("configparser")?.call_method0("RawConfigParser")?;
+        parser.call_method1("read", (p.as_path(), "utf-8"))?;
+        for section in parser.call_method0("sections")?.try_iter()? {
+            let section = section?;
+            let items = parser.call_method1("items", (&section,))?;
+            config.call_method1("setdefault", (section, PyDict::from_sequence(&items)?))?;
         }
+        Ok(Some(SetupCfg(config.unbind())))
     })
 }
 
@@ -442,29 +443,47 @@ impl SetupPy {
             log::debug!("Found setup.py, assuming python project.");
             return Some(Box::new(Self::new(path)));
         }
-        let pyproject = match std::fs::read_to_string(path.join("pyproject.toml")) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        let pyproject_toml = match std::fs::read_to_string(path.join("pyproject.toml")) {
+            Ok(text) => match text.parse::<toml::Table>() {
+                Ok(table) => table,
+                Err(_) => {
+                    // Leave it to SetupPy::new to report the syntax error.
+                    log::debug!("Found pyproject.toml, assuming python project.");
+                    return Some(Box::new(Self::new(path)));
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
             Err(e) => panic!("Error reading pyproject.toml: {}", e),
         };
-        if pyproject_declares_project(&pyproject) {
+        if pyproject_declares_project(&pyproject_toml) {
             log::debug!("Found pyproject.toml, assuming python project.");
             return Some(Box::new(Self::new(path)));
         }
         // The build falls back to setuptools, which reads its metadata from
         // setup.cfg.
-        match std::fs::read_to_string(path.join("setup.cfg")) {
-            Ok(text) if text.lines().any(|line| line.trim() == "[metadata]") => {
-                log::debug!("Found setup.cfg with metadata, assuming python project.");
-                Some(Box::new(Self::new(path)))
-            }
-            Ok(_) => None,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                log::debug!("pyproject.toml only configures tools, not a python project.");
-                None
-            }
-            Err(e) => panic!("Error reading setup.cfg: {}", e),
+        let has_setup_cfg_metadata = match load_setup_cfg(path) {
+            Ok(Some(config)) => config.has_section("metadata"),
+            Ok(None) => false,
+            Err(e) => Python::attach(|py| {
+                if e.is_instance_of::<PyFileNotFoundError>(py) {
+                    false
+                } else if e.is_instance_of::<PyModuleNotFoundError>(py) {
+                    log::warn!("Error parsing setup.cfg: {}", e);
+                    setup_cfg_has_section_raw(py, &path.join("setup.cfg"), "metadata")
+                        .unwrap_or_else(|e| panic!("Error parsing setup.cfg: {}", e))
+                } else {
+                    panic!("Error parsing setup.cfg: {}", e);
+                }
+            }),
+        };
+        if has_setup_cfg_metadata {
+            log::debug!("Found setup.cfg with metadata, assuming python project.");
+            return Some(Box::new(Self::new(path)));
         }
+        if !pyproject_toml.is_empty() {
+            log::debug!("pyproject.toml only configures tools, not a python project.");
+        }
+        None
     }
 
     fn extract_setup_direct(&self) -> Result<Distribution, Error> {
@@ -1072,20 +1091,23 @@ mod tests {
 
     #[test]
     fn test_pyproject_declares_project() {
-        assert!(pyproject_declares_project("[project]\nname = \"demo\"\n"));
-        assert!(pyproject_declares_project(
+        let parse = |s: &str| s.parse::<toml::Table>().unwrap();
+        assert!(pyproject_declares_project(&parse(
+            "[project]\nname = \"demo\"\n"
+        )));
+        assert!(pyproject_declares_project(&parse(
             "[build-system]\nrequires = [\"setuptools\"]\n"
-        ));
-        assert!(pyproject_declares_project(
+        )));
+        assert!(pyproject_declares_project(&parse(
             "[tool.poetry]\nname = \"demo\"\n"
-        ));
-        assert!(pyproject_declares_project(
+        )));
+        assert!(pyproject_declares_project(&parse(
             "[tool.flit.metadata]\nmodule = \"demo\"\n"
-        ));
-        assert!(!pyproject_declares_project(
+        )));
+        assert!(!pyproject_declares_project(&parse(
             "[tool.pylint.basic]\ngood-names-rgxs = []\n\n[tool.black]\nline-length = 88\n"
-        ));
-        assert!(!pyproject_declares_project(""));
+        )));
+        assert!(!pyproject_declares_project(&toml::Table::new()));
     }
 
     #[test]
@@ -1102,8 +1124,21 @@ mod tests {
         fs::write(path.join("setup.cfg"), "[flake8]\nmax-line-length = 88\n").unwrap();
         assert!(SetupPy::probe(path).is_none());
 
+        // An indented [metadata] line is a continuation value, not a section header.
+        fs::write(
+            path.join("setup.cfg"),
+            "[flake8]\nignore =\n    [metadata]\n",
+        )
+        .unwrap();
+        assert!(SetupPy::probe(path).is_none());
+
         fs::write(path.join("setup.cfg"), "[metadata]\nname = demo\n").unwrap();
         assert!(SetupPy::probe(path).is_some());
+        fs::remove_file(path.join("pyproject.toml")).unwrap();
+        assert!(SetupPy::probe(path).is_some());
+
+        fs::write(path.join("setup.cfg"), "[flake8]\nmax-line-length = 88\n").unwrap();
+        assert!(SetupPy::probe(path).is_none());
         fs::remove_file(path.join("setup.cfg")).unwrap();
 
         fs::write(
