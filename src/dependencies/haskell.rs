@@ -39,41 +39,39 @@ impl std::str::FromStr for HaskellPackageDependency {
     }
 }
 
-fn ghc_pkg_list(session: &dyn Session) -> Vec<(String, String)> {
-    let output = session
-        .command(vec!["ghc-pkg", "list"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let output = String::from_utf8(output.stdout).unwrap();
-    output
-        .lines()
-        .filter_map(|line| {
-            if let Some((name, version)) =
-                line.strip_prefix("    ").and_then(|s| s.rsplit_once('-'))
-            {
-                Some((name.to_string(), version.to_string()))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 impl Dependency for HaskellPackageDependency {
     fn family(&self) -> &'static str {
         "haskell-package"
     }
 
-    fn present(&self, session: &dyn Session) -> bool {
+    fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         // TODO: Check version
-        ghc_pkg_list(session)
-            .iter()
-            .any(|(name, _version)| name == &self.package)
+        // Hidden packages, such as ghc itself, are listed too.
+        let output = session
+            .command(vec![
+                "ghc-pkg",
+                "list",
+                "--simple-output",
+                "--names-only",
+                &self.package,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()?;
+        if !output.status.success() {
+            return Err(crate::dependency::Error::Command {
+                command: "ghc-pkg".to_string(),
+                message: format!(
+                    "{}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            });
+        }
+        Ok(!output.stdout.trim_ascii().is_empty())
     }
 
-    fn project_present(&self, _session: &dyn Session) -> bool {
+    fn project_present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         todo!()
     }
     fn as_any(&self) -> &dyn std::any::Any {
@@ -208,6 +206,18 @@ mod tests {
     use super::*;
     use crate::buildlog::ToDependency;
     use std::str::FromStr;
+
+    #[test]
+    #[ignore = "needs ghc-pkg"]
+    fn test_haskell_package_dependency_present() {
+        let session = crate::session::plain::PlainSession::new();
+        assert!(HaskellPackageDependency::simple("ghc")
+            .present(&session)
+            .unwrap());
+        assert!(!HaskellPackageDependency::simple("no-such-package")
+            .present(&session)
+            .unwrap());
+    }
 
     #[test]
     fn test_haskell_package_dependency_new() {
