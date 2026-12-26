@@ -33,6 +33,8 @@ pub enum Error {
     AptCache(String),
     /// debian/control could not be read or parsed.
     ControlError(deb822_lossless::Error),
+    /// Looking up the Debian package for a dependency failed.
+    DependencyLookup(crate::debian::apt::Error),
 }
 
 impl From<BrzError> for Error {
@@ -70,6 +72,7 @@ impl std::fmt::Display for Error {
             Error::InvalidField(field, e) => write!(f, "Invalid field {}: {}", field, e),
             Error::AptCache(e) => write!(f, "Failed to initialize local APT cache: {}", e),
             Error::ControlError(e) => write!(f, "Unable to read debian/control: {}", e),
+            Error::DependencyLookup(e) => write!(f, "Failed to look up Debian dependency: {}", e),
         }
     }
 }
