@@ -108,7 +108,7 @@ impl BuildSystem for Node {
         self.setup(session, installer)?;
         let dc = crate::dist_catcher::DistCatcher::new(vec![
             session.external_path(std::path::Path::new("."))
-        ]);
+        ])?;
         session
             .command(vec!["npm", "pack"])
             .quiet(quiet)

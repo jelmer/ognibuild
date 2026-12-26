@@ -38,20 +38,32 @@ pub struct DistCatcher {
 
 impl DistCatcher {
     /// Create a new DistCatcher to monitor the specified directories.
-    pub fn new(directories: Vec<PathBuf>) -> Self {
-        Self {
+    ///
+    /// Takes the snapshot of existing files, see [`DistCatcher::start`].
+    pub fn new(directories: Vec<PathBuf>) -> std::io::Result<Self> {
+        let mut catcher = Self {
             directories: directories
                 .iter()
-                .map(|d| d.canonicalize().unwrap())
-                .collect(),
+                .map(|d| match d.canonicalize() {
+                    Ok(d) => Ok(d),
+                    // The build may create it later.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::path::absolute(d),
+                    Err(e) => Err(std::io::Error::new(
+                        e.kind(),
+                        format!("{}: {}", d.display(), e),
+                    )),
+                })
+                .collect::<std::io::Result<_>>()?,
             files: std::sync::Mutex::new(Vec::new()),
             start_time: std::time::SystemTime::now(),
             existing_files: None,
-        }
+        };
+        catcher.start()?;
+        Ok(catcher)
     }
 
     /// Create a DistCatcher with default directory locations.
-    pub fn default(directory: &Path) -> Self {
+    pub fn default(directory: &Path) -> std::io::Result<Self> {
         Self::new(vec![
             directory.join("dist"),
             directory.to_path_buf(),
@@ -59,23 +71,35 @@ impl DistCatcher {
         ])
     }
 
-    /// Initialize the file monitoring process.
+    /// Take the snapshot of existing files again.
     ///
-    /// Takes a snapshot of existing files to later detect new or modified files.
-    pub fn start(&mut self) {
+    /// Files in the snapshot only count as found later if they were modified.
+    pub fn start(&mut self) -> std::io::Result<()> {
         self.existing_files = Some(
             self.directories
                 .iter()
                 .map(|d| {
                     let mut map = HashMap::new();
-                    for entry in d.read_dir().unwrap() {
-                        let entry = entry.unwrap();
-                        map.insert(entry.path(), entry);
+                    match d.read_dir() {
+                        Ok(entries) => {
+                            for entry in entries {
+                                let entry = entry?;
+                                map.insert(entry.path(), entry);
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            return Err(std::io::Error::new(
+                                e.kind(),
+                                format!("{}: {}", d.display(), e),
+                            ))
+                        }
                     }
-                    (d.clone(), map)
+                    Ok((d.clone(), map))
                 })
-                .collect(),
+                .collect::<std::io::Result<_>>()?,
         );
+        Ok(())
     }
 
     /// Search for new or updated distribution files.
@@ -133,10 +157,23 @@ impl DistCatcher {
 
     /// Copy a single distribution file to the target directory.
     ///
+    /// Calls [`DistCatcher::find_files`] first if no file was found yet. A file
+    /// that is already in the target directory is not copied onto itself.
+    ///
     /// Returns the filename of the copied file if successful.
     pub fn copy_single(&self, target_dir: &Path) -> Result<Option<OsString>, std::io::Error> {
-        for path in self.files.lock().unwrap().iter() {
-            match std::fs::copy(path, target_dir.join(path.file_name().unwrap())) {
+        let mut files = self.files.lock().unwrap();
+        if files.is_empty() {
+            drop(files);
+            self.find_files();
+            files = self.files.lock().unwrap();
+        }
+        for path in files.iter() {
+            let target = target_dir.join(path.file_name().unwrap());
+            if same_file(path, &target) {
+                return Ok(Some(path.file_name().unwrap().into()));
+            }
+            match std::fs::copy(path, target) {
                 Ok(_) => return Ok(Some(path.file_name().unwrap().into())),
                 Err(e) => {
                     if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -151,6 +188,14 @@ impl DistCatcher {
             std::io::ErrorKind::NotFound,
             "No tarball found",
         ))
+    }
+}
+
+/// Whether both paths exist and are the same file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -175,8 +220,8 @@ mod tests {
     #[test]
     fn test_find_files_detects_new_tarball() {
         let td = tempfile::tempdir().unwrap();
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
-        catcher.start();
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
+        catcher.start().unwrap();
         let tarball = td.path().join("project-1.0.tar.gz");
         touch(&tarball);
 
@@ -187,8 +232,8 @@ mod tests {
     #[test]
     fn test_find_files_ignores_unsupported_extension() {
         let td = tempfile::tempdir().unwrap();
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
-        catcher.start();
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
+        catcher.start().unwrap();
         touch(&td.path().join("notes.txt"));
 
         assert_eq!(catcher.find_files(), None);
@@ -198,8 +243,8 @@ mod tests {
     fn test_find_files_ignores_preexisting_file() {
         let td = tempfile::tempdir().unwrap();
         touch(&td.path().join("old.tar.gz"));
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
-        catcher.start();
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
+        catcher.start().unwrap();
 
         assert_eq!(catcher.find_files(), None);
     }
@@ -207,8 +252,8 @@ mod tests {
     #[test]
     fn test_find_files_multiple_new_returns_first_and_records_all() {
         let td = tempfile::tempdir().unwrap();
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
-        catcher.start();
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
+        catcher.start().unwrap();
         touch(&td.path().join("a.tar.gz"));
         touch(&td.path().join("b.tar.gz"));
 
@@ -221,13 +266,13 @@ mod tests {
     fn test_find_files_detects_updated_tarball() {
         let td = tempfile::tempdir().unwrap();
         // Construct first so start_time predates the tarball's mtime.
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         let tarball = td.path().join("project-1.0.tar.gz");
         touch(&tarball);
         // The file already exists when we snapshot, so it counts as updated
         // rather than new.
-        catcher.start();
+        catcher.start().unwrap();
 
         let found = catcher.find_files();
         assert_eq!(found, Some(tarball.canonicalize().unwrap()));
@@ -236,8 +281,8 @@ mod tests {
     #[test]
     fn test_copy_single_copies_recorded_file() {
         let td = tempfile::tempdir().unwrap();
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
-        catcher.start();
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
+        catcher.start().unwrap();
         let tarball = td.path().join("project-1.0.tar.gz");
         touch(&tarball);
         catcher.find_files();
@@ -246,13 +291,34 @@ mod tests {
         let copied = catcher.copy_single(target.path()).unwrap();
         assert_eq!(copied, Some(OsString::from("project-1.0.tar.gz")));
         assert!(target.path().join("project-1.0.tar.gz").exists());
+
+        // `ogni dist` passes the project directory as the target.
+        let copied = catcher.copy_single(td.path()).unwrap();
+        assert_eq!(copied, Some(OsString::from("project-1.0.tar.gz")));
+        assert_eq!(std::fs::read(&tarball).unwrap(), b"data");
+    }
+
+    #[test]
+    fn test_new_missing_directory() {
+        let catcher = DistCatcher::new(vec![PathBuf::from("no-such-dist")]).unwrap();
+        assert_eq!(
+            catcher.directories,
+            vec![std::path::absolute("no-such-dist").unwrap()]
+        );
+
+        let td = tempfile::tempdir().unwrap();
+        touch(&td.path().join("file"));
+        let err = DistCatcher::new(vec![td.path().join("file/dist")])
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory);
     }
 
     #[test]
     fn test_copy_single_no_files_is_not_found() {
         let td = tempfile::tempdir().unwrap();
-        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]);
-        catcher.start();
+        let mut catcher = DistCatcher::new(vec![td.path().to_path_buf()]).unwrap();
+        catcher.start().unwrap();
 
         let target = tempfile::tempdir().unwrap();
         let err = catcher.copy_single(target.path()).unwrap_err();

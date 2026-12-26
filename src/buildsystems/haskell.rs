@@ -83,7 +83,7 @@ impl BuildSystem for Cabal {
         let dc = crate::dist_catcher::DistCatcher::new(vec![
             session.external_path(Path::new("dist-newstyle/sdist")),
             session.external_path(Path::new("dist")),
-        ]);
+        ])?;
         self.run(session, vec!["sdist"])?;
         Ok(dc.copy_single(target_directory)?.unwrap())
     }

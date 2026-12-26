@@ -695,7 +695,7 @@ impl BuildSystem for SetupPy {
         quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
         // TODO(jelmer): Look at self.build_backend
-        let dc = DistCatcher::new(vec![session.external_path(Path::new("dist"))]);
+        let dc = DistCatcher::new(vec![session.external_path(Path::new("dist"))])?;
         if self.has_setup_py {
             let mut preargs = vec![];
             if quiet {

@@ -320,7 +320,7 @@ impl BuildSystem for Meson {
             .expect("meson.build should have a parent directory");
         let dc = DistCatcher::new(vec![
             session.external_path(&project_dir.join("build/meson-dist"))
-        ]);
+        ])?;
         match session
             .command(vec!["ninja", "-C", "build", "dist"])
             .cwd(project_dir)

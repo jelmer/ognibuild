@@ -555,7 +555,8 @@ impl BuildSystem for Pear {
         target_directory: &Path,
         quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        let dc = crate::dist_catcher::DistCatcher::new(vec![session.external_path(Path::new("."))]);
+        let dc =
+            crate::dist_catcher::DistCatcher::new(vec![session.external_path(Path::new("."))])?;
         let pear = guaranteed_which(session, installer, "pear")?;
         session
             .command(vec![pear.to_str().unwrap(), "package"])
