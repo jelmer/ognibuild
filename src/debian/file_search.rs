@@ -384,7 +384,7 @@ impl RemoteContentsFileSearcher {
                 |path| std::fs::read(session.external_path(path)),
                 |dir| {
                     std::fs::read_dir(session.external_path(dir))?
-                        .map(|entry| entry.map(|e| e.path()))
+                        .map(|entry| entry.map(|e| dir.join(e.file_name())))
                         .collect()
                 },
             )
