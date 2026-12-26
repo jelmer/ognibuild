@@ -727,6 +727,20 @@ impl<'a> CommandBuilder<'a> {
     }
 }
 
+/// Map a path under the session location to the same path as seen inside the session; other paths (relative ones, or ones the session shares with the outside, such as schroot's bind mounts) stay as is.
+pub fn session_path(session: &dyn Session, path: &std::path::Path) -> std::path::PathBuf {
+    let location = session.location();
+    match path
+        .strip_prefix(&location)
+        .ok()
+        // `path` may have its symlinks resolved while the location does not.
+        .or_else(|| path.strip_prefix(location.canonicalize().ok()?).ok())
+    {
+        Some(rest) => std::path::Path::new("/").join(rest),
+        None => path.to_path_buf(),
+    }
+}
+
 /// Find the path to an executable in the session's PATH.
 ///
 /// # Arguments
