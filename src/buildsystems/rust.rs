@@ -9,11 +9,11 @@ use crate::dependencies::CargoCrateDependency;
 use crate::dependency::Dependency;
 use std::path::{Path, PathBuf};
 
-fn cargo_generate_unavailable(lines: &[String]) -> bool {
+fn cargo_generate_unavailable(lines: &[Vec<u8>]) -> bool {
     lines.iter().any(|line| {
         matches!(
-            line.trim_end(),
-            "error: no such command: `generate`" | "error: no such subcommand: `generate`"
+            line.trim_ascii_end(),
+            b"error: no such command: `generate`" | b"error: no such subcommand: `generate`"
         )
     })
 }
@@ -413,7 +413,7 @@ mod tests {
         assert!(cargo_generate_unavailable(&[
             "debian cargo wrapper: running subprocess".into(),
             "error: no such command: `generate`".into(),
-            String::new(),
+            Vec::new(),
             "help: view all installed commands with `cargo --list`".into(),
         ]));
         assert!(cargo_generate_unavailable(&[
