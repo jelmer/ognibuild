@@ -1,5 +1,7 @@
 /// Bazel build system implementation.
 pub mod bazel;
+/// .NET build system implementation.
+pub mod dotnet;
 /// GNOME build system implementation.
 pub mod gnome;
 /// Go build system implementation.
