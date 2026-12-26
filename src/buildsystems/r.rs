@@ -80,7 +80,7 @@ impl BuildSystem for R {
         target_directory: &Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
-        let dc = DistCatcher::new(vec![session.external_path(Path::new("."))]);
+        let dc = DistCatcher::new(vec![session.external_path(Path::new("."))])?;
         let r_path = guaranteed_which(session, installer, "R").unwrap();
         session
             .command(vec![r_path.to_str().unwrap(), "CMD", "build", "."])

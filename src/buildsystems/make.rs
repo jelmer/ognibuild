@@ -321,7 +321,7 @@ impl BuildSystem for Make {
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
         self.setup(session, installer, None)?;
-        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")));
+        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")))?;
 
         match self.run_make(session, vec!["dist"], None) {
             Err(AnalyzedError::Unidentified { lines, .. }) if lines.contains(&"make: *** No rule to make target 'dist'.  Stop.".to_string()) => {
@@ -732,5 +732,34 @@ check:
         Make::new(td.path())
             .configure(&session, &crate::installer::NullInstaller)
             .unwrap();
+    }
+
+    #[test]
+    fn test_dist() {
+        let mut session = crate::session::plain::PlainSession::new();
+        let td = tempfile::tempdir().unwrap();
+        // Nested so that the `..` the dist catcher watches is the tempdir.
+        let tree = td.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        session.chdir(&tree).unwrap();
+        // As in a clean checkout, `dist/` only exists once the target made it.
+        std::fs::write(
+            tree.join("Makefile"),
+            ".PHONY: dist\ndist:\n\tmkdir dist\n\ttouch dist/project-1.0.tar.gz\n",
+        )
+        .unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let make = Make::probe(&tree).expect("make");
+
+        let name = make
+            .dist(
+                &session,
+                &crate::installer::NullInstaller,
+                target.path(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(name, "project-1.0.tar.gz");
+        assert!(target.path().join("project-1.0.tar.gz").exists());
     }
 }
