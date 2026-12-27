@@ -1208,7 +1208,9 @@ all-tests = [{include-group = "tests"}]
         assert!(!pyproject_declares_project(&toml::Table::new()));
     }
 
+    // setuptools changes directory while it reads setup.cfg.
     #[test]
+    #[serial_test::serial(cwd)]
     fn test_probe_ignores_tool_configuration() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path();
@@ -1403,7 +1405,9 @@ setup(
         assert_eq!(distribution.name, Some("guarded".to_string()));
     }
 
+    // setuptools changes directory while it reads setup.cfg.
     #[test]
+    #[serial_test::serial(cwd)]
     fn test_load_setup_cfg() {
         if !setuptools_available() {
             return;
