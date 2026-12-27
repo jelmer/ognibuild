@@ -242,24 +242,13 @@ impl PythonVersion {
 
 /// Print the version of the distribution named by the first argument, or
 /// exit with status 1 if it is not installed.
-///
-/// pkg_resources is only used where importlib.metadata does not exist; recent
-/// versions of setuptools no longer ship it.
 const INSTALLED_VERSION_SCRIPT: &str = r#"
 import sys
+from importlib.metadata import PackageNotFoundError, version
 try:
-    from importlib.metadata import PackageNotFoundError, version
-except ImportError:
-    import pkg_resources
-    try:
-        print(pkg_resources.get_distribution(sys.argv[1]).version)
-    except pkg_resources.DistributionNotFound:
-        sys.exit(1)
-else:
-    try:
-        print(version(sys.argv[1]))
-    except PackageNotFoundError:
-        sys.exit(1)
+    print(version(sys.argv[1]))
+except PackageNotFoundError:
+    sys.exit(1)
 "#;
 
 impl Dependency for PythonPackageDependency {
@@ -289,22 +278,21 @@ impl Dependency for PythonPackageDependency {
         };
         let installed = String::from_utf8(output).unwrap();
         // TODO: check that the dependencies of the requested extras are present too
-        match &self.0.version_or_url {
-            Some(pep508_rs::VersionOrUrl::VersionSpecifier(specifiers)) => {
-                match installed.trim().parse::<pep440_rs::Version>() {
-                    Ok(version) => specifiers.contains(&version),
-                    Err(e) => {
-                        log::warn!(
-                            "Unable to parse version {:?} of installed Python package {}: {}",
-                            installed.trim(),
-                            name,
-                            e
-                        );
-                        false
-                    }
-                }
+        let Some(pep508_rs::VersionOrUrl::VersionSpecifier(specifiers)) = &self.0.version_or_url
+        else {
+            return true;
+        };
+        match installed.trim().parse::<pep440_rs::Version>() {
+            Ok(version) => specifiers.contains(&version),
+            Err(e) => {
+                log::warn!(
+                    "Unable to parse version {:?} of installed Python package {}: {}",
+                    installed.trim(),
+                    name,
+                    e
+                );
+                false
             }
-            Some(pep508_rs::VersionOrUrl::Url(_)) | None => true,
         }
     }
 
