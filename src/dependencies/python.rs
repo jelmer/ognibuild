@@ -240,6 +240,17 @@ impl PythonVersion {
     }
 }
 
+/// Print the version of the distribution named by the first argument, or
+/// exit with status 1 if it is not installed.
+const INSTALLED_VERSION_SCRIPT: &str = r#"
+import sys
+from importlib.metadata import PackageNotFoundError, version
+try:
+    print(version(sys.argv[1]))
+except PackageNotFoundError:
+    sys.exit(1)
+"#;
+
 impl Dependency for PythonPackageDependency {
     fn family(&self) -> &'static str {
         "python-package"
@@ -247,21 +258,42 @@ impl Dependency for PythonPackageDependency {
 
     fn present(&self, session: &dyn Session) -> bool {
         let python_version = find_python_version(self.0.marker.to_dnf()).unwrap_or_default();
-        let cmd = python_version.executable();
-        session
-            .command(vec![
-                cmd,
+        let name = self.0.name.to_string();
+        let output = match session.check_output(
+            vec![
+                python_version.executable(),
                 "-c",
-                &format!(
-                    r#"import pkg_resources; pkg_resources.require("""{}""")"#,
-                    self.0
-                ),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .run()
-            .unwrap()
-            .success()
+                INSTALLED_VERSION_SCRIPT,
+                &name,
+            ],
+            None,
+            None,
+            None,
+        ) {
+            Ok(output) => output,
+            // Without the interpreter there is nothing installed for it.
+            Err(crate::session::Error::CalledProcessError(_))
+            | Err(crate::session::Error::MissingBinary { .. }) => return false,
+            Err(e) => panic!("Unable to look up the installed version of {}: {}", name, e),
+        };
+        let installed = String::from_utf8(output).unwrap();
+        // TODO: check that the dependencies of the requested extras are present too
+        let Some(pep508_rs::VersionOrUrl::VersionSpecifier(specifiers)) = &self.0.version_or_url
+        else {
+            return true;
+        };
+        match installed.trim().parse::<pep440_rs::Version>() {
+            Ok(version) => specifiers.contains(&version),
+            Err(e) => {
+                log::warn!(
+                    "Unable to parse version {:?} of installed Python package {}: {}",
+                    installed.trim(),
+                    name,
+                    e
+                );
+                false
+            }
+        }
     }
 
     fn project_present(&self, _session: &dyn Session) -> bool {
@@ -1455,6 +1487,47 @@ impl crate::dependencies::debian::IntoDebianDependency for PythonDependency {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A directory holding the metadata of an installed `demo` 1.5.
+    fn site_with_demo() -> tempfile::TempDir {
+        let td = tempfile::tempdir().unwrap();
+        let dist_info = td.path().join("demo-1.5.dist-info");
+        std::fs::create_dir(&dist_info).unwrap();
+        std::fs::write(
+            dist_info.join("METADATA"),
+            "Metadata-Version: 2.1\nName: demo\nVersion: 1.5\n",
+        )
+        .unwrap();
+        td
+    }
+
+    fn present_with_demo(requirement: &str) -> bool {
+        let site = site_with_demo();
+        let mut session = crate::session::plain::PlainSession::new();
+        // python -c looks for packages in the working directory too.
+        session.chdir(site.path()).unwrap();
+        PythonPackageDependency::try_from(requirement)
+            .unwrap()
+            .present(&session)
+    }
+
+    #[test]
+    fn test_package_present() {
+        assert!(present_with_demo("demo"));
+        assert!(present_with_demo("demo>=1.0"));
+        assert!(present_with_demo("demo>=1.0,<2"));
+    }
+
+    #[test]
+    fn test_package_present_wrong_version() {
+        assert!(!present_with_demo("demo>=2.0"));
+        assert!(!present_with_demo("demo<1.5"));
+    }
+
+    #[test]
+    fn test_package_not_present() {
+        assert!(!present_with_demo("ognibuild-test-no-such-package"));
+    }
 
     #[test]
     fn test_python_module_present() {
