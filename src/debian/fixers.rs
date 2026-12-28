@@ -23,6 +23,10 @@ use std::path::Path;
 /// # Returns
 /// A list of Python version strings that the package targets
 fn targeted_python_versions(tree: &dyn Tree, subpath: &Path) -> Result<Vec<String>, Error> {
+    if tree.has_filename(&subpath.join("debian/debcargo.toml")) {
+        // debcargo generates the control file, and crates don't target Python versions.
+        return Ok(vec![]);
+    }
     let f = tree.get_file(&subpath.join("debian/control"))?;
     let control = debian_control::Control::read(f).map_err(Error::ControlError)?;
     let source = control.source().ok_or(Error::MissingSource)?;
@@ -585,4 +589,35 @@ where
     ));
     ret.extend(apt_fixers(apt, packaging_context)?);
     Ok(ret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use breezyshim::controldir::{create_standalone_workingtree, ControlDirFormat};
+
+    fn targeted(files: &[(&str, &str)]) -> Vec<String> {
+        let td = tempfile::tempdir().unwrap();
+        let tree = create_standalone_workingtree(td.path(), &ControlDirFormat::default()).unwrap();
+        std::fs::create_dir(td.path().join("debian")).unwrap();
+        for (path, contents) in files {
+            std::fs::write(td.path().join(path), contents).unwrap();
+        }
+        targeted_python_versions(&tree, Path::new("")).unwrap()
+    }
+
+    #[test]
+    fn test_targeted_python_versions() {
+        let control = "Source: foo\nBuild-Depends: debhelper-compat (= 13), python3-setuptools\n\n\
+             Package: python3-foo\nArchitecture: all\n";
+        assert_eq!(targeted(&[("debian/control", control)]), vec!["python3"]);
+    }
+
+    #[test]
+    fn test_targeted_python_versions_debcargo() {
+        assert_eq!(
+            targeted(&[("debian/debcargo.toml", "overlay = \".\"\n")]),
+            Vec::<String>::new()
+        );
+    }
 }
