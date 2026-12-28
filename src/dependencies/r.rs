@@ -154,23 +154,28 @@ impl Dependency for RPackageDependency {
     }
 }
 
+/// Paths where a Debian package can have the DESCRIPTION file of an R package.
+///
+/// The packages that are part of R itself, and the recommended ones, are in
+/// `library` rather than `site-library`.
+#[cfg(feature = "debian")]
+fn description_paths(name: &str) -> [String; 2] {
+    ["site-library", "library"].map(|library| format!("/usr/lib/R/{library}/{name}/DESCRIPTION"))
+}
+
 #[cfg(feature = "debian")]
 impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
-        let names = apt
-            .get_packages_for_paths(
-                vec![std::path::Path::new("/usr/lib/R/site-library")
-                    .join(&self.0.name)
-                    .join("DESCRIPTION")
-                    .to_str()
-                    .unwrap()],
-                false,
-                false,
-            )
-            .unwrap();
+        let names = if self.0.name == "R" {
+            vec!["r-base-core".to_string()]
+        } else {
+            let paths = description_paths(&self.0.name);
+            apt.get_packages_for_paths(paths.iter().map(|p| p.as_str()).collect(), false, false)
+                .unwrap()
+        };
 
         if names.is_empty() {
             return None;
@@ -314,6 +319,37 @@ impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::Mi
 mod tests {
     use super::*;
     use crate::buildlog::ToDependency;
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_try_into_debian_dependency() {
+        use crate::debian::apt::AptManager;
+        use crate::debian::file_search::MemoryAptSearcher;
+        use crate::dependencies::debian::{DebianDependency, IntoDebianDependency};
+
+        let session = crate::session::plain::PlainSession::new();
+        let files = [
+            ("/usr/lib/R/site-library/curl/DESCRIPTION", "r-cran-curl"),
+            ("/usr/lib/R/library/stats/DESCRIPTION", "r-base-core"),
+        ];
+        let searcher = MemoryAptSearcher::new(
+            files
+                .map(|(path, package)| (path.into(), package.to_string()))
+                .into(),
+        );
+        let apt = AptManager::from_session(&session);
+        apt.set_searchers(vec![Box::new(searcher)]);
+        let convert = |s: &str| RPackageDependency::from_str(s).try_into_debian_dependency(&apt);
+        let dependency = |s| Some(vec![DebianDependency::new(s)]);
+
+        assert_eq!(dependency("r-cran-curl"), convert("curl"));
+        assert_eq!(dependency("r-base-core"), convert("stats"));
+        assert_eq!(
+            dependency("r-base-core (>= 3.6.0)"),
+            convert("R (>= 3.6.0)")
+        );
+        assert_eq!(None, convert("nonexistent"));
+    }
 
     #[test]
     fn test_r_package_dependency_new() {
