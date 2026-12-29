@@ -984,6 +984,15 @@ fn get_possible_python2_paths_for_python_object(mut object_path: &str) -> Vec<st
     cpython2_regexes
 }
 
+/// Find the package for the default version of Python 3 for one that is specific to a version.
+///
+/// E.g. python3.14-venv and python3.15-venv both have ensurepip, but only the one that
+/// python3-venv depends on is useful for python3.
+#[cfg(any(feature = "debian", test))]
+fn default_python3_package(name: &str) -> String {
+    lazy_regex::regex_replace!(r"^python3\.[0-9]+-", name, "python3-").into_owned()
+}
+
 #[cfg(feature = "debian")]
 fn get_package_for_python_object_path(
     apt_mgr: &AptManager,
@@ -1011,8 +1020,11 @@ fn get_package_for_python_object_path(
         )
         .unwrap();
 
+    let mut seen = std::collections::HashSet::new();
     names
-        .into_iter()
+        .iter()
+        .map(|name| default_python3_package(name))
+        .filter(|name| seen.insert(name.clone()))
         .map(|name| {
             DebianDependency::from(python_version_specifiers_to_debian(
                 &name,
@@ -1527,6 +1539,45 @@ mod tests {
     #[test]
     fn test_package_not_present() {
         assert!(!present_with_demo("ognibuild-test-no-such-package"));
+    }
+
+    #[test]
+    fn test_default_python3_package() {
+        assert_eq!(default_python3_package("python3.15-venv"), "python3-venv");
+        assert_eq!(default_python3_package("python3-tk"), "python3-tk");
+        assert_eq!(default_python3_package("python3.15"), "python3.15");
+        assert_eq!(
+            default_python3_package("libpython3.15-stdlib"),
+            "libpython3.15-stdlib"
+        );
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_module_in_several_python_versions() {
+        let searcher = crate::debian::file_search::MemoryAptSearcher::new(
+            ["3.14", "3.15"]
+                .iter()
+                .map(|v| {
+                    (
+                        format!("/usr/lib/python{v}/ensurepip/__init__.py").into(),
+                        format!("python{v}-venv"),
+                    )
+                })
+                .collect(),
+        );
+        let session = crate::session::plain::PlainSession::new();
+        let apt = AptManager::new(&session, None);
+        apt.set_searchers(vec![Box::new(searcher)]);
+        assert_eq!(
+            get_package_for_python_object_path(
+                &apt,
+                "ensurepip",
+                Some(PythonVersion::CPython3),
+                None
+            ),
+            vec![DebianDependency::simple("python3-venv")]
+        );
     }
 
     #[test]
