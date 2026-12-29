@@ -142,11 +142,19 @@ fn known_vague_dep_to_debian(name: &str) -> Option<&str> {
         "Osmium" => Some("libosmium2-dev"),
         "glib" => Some("libglib2.0-dev"),
         "OpenGL" => Some("libgl-dev"),
+        "MPI" | "mpi" => Some("mpi-default-dev"),
         // TODO(jelmer): For Python, check minimum_version and map to python 2 or python 3
         "Python" => Some("libpython3-dev"),
         "Lua" => Some("liblua5.4-dev"),
         _ => None,
     }
+}
+
+/// Check a dependency that was guessed from a name, for which there may be no package.
+#[cfg(feature = "debian")]
+fn all_packages_exist(dep: &DebianDependency, exists: impl Fn(&str) -> bool) -> bool {
+    let names = dep.package_names();
+    !names.is_empty() && names.iter().all(|name| exists(name))
 }
 
 #[cfg(feature = "debian")]
@@ -178,6 +186,12 @@ fn resolve_vague_dep_req(
         );
     }
     for x in req.expand() {
+        if let Some(dep) = x.as_any().downcast_ref::<DebianDependency>() {
+            if all_packages_exist(dep, |name| apt_mgr.package_exists(name).unwrap()) {
+                options.push(dep.clone());
+            }
+            continue;
+        }
         options.extend(crate::debian::apt::dependency_to_possible_deb_dependencies(
             apt_mgr,
             x.as_ref(),
@@ -328,6 +342,29 @@ mod tests {
 
     #[cfg(feature = "debian")]
     #[test]
+    fn test_expand_to_existing_packages() {
+        let existing = |name: &str, minimum_version| {
+            VagueDependency::new(name, minimum_version)
+                .expand()
+                .iter()
+                .filter_map(|d| d.as_any().downcast_ref::<DebianDependency>())
+                .filter(|d| {
+                    all_packages_exist(d, |p| ["libsqlite3-dev", "libpng-dev"].contains(&p))
+                })
+                .map(|d| d.relation_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(existing("libsqlite3-dev", None), vec!["libsqlite3-dev"]);
+        assert_eq!(
+            existing("libsqlite3-dev", Some("3.8")),
+            vec!["libsqlite3-dev (>= 3.8)"]
+        );
+        assert_eq!(existing("PNG", None), vec!["libpng-dev"]);
+        assert_eq!(existing("libcaosdb", None), Vec::<String>::new());
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
     fn test_known_vague_dep_to_debian() {
         assert_eq!(
             known_vague_dep_to_debian("the Gnu Scientific Library"),
@@ -348,6 +385,7 @@ mod tests {
         assert_eq!(known_vague_dep_to_debian("Python"), Some("libpython3-dev"));
         assert_eq!(known_vague_dep_to_debian("ZLIB"), Some("zlib1g-dev"));
         assert_eq!(known_vague_dep_to_debian("OpenGL"), Some("libgl-dev"));
+        assert_eq!(known_vague_dep_to_debian("mpi"), Some("mpi-default-dev"));
         assert_eq!(known_vague_dep_to_debian("unknown_library"), None);
         assert_eq!(known_vague_dep_to_debian(""), None);
     }
