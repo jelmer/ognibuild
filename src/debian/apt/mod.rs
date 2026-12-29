@@ -257,6 +257,19 @@ impl<'a> AptManager<'a> {
         )
     }
 
+    /// Check whether APT knows a (non-virtual) package with the given name.
+    pub fn package_exists(&self, name: &str) -> Result<bool, Error> {
+        let output = self.session.check_output(
+            vec!["apt-cache", "pkgnames", name],
+            Some(std::path::Path::new("/")),
+            None,
+            None,
+        )?;
+        Ok(String::from_utf8_lossy(&output)
+            .lines()
+            .any(|line| line == name))
+    }
+
     /// Satisfy package dependencies using APT.
     ///
     /// Fetching needs the network, which a session may be isolated from, so the
