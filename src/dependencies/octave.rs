@@ -31,6 +31,17 @@ impl OctavePackageDependency {
     pub fn package(&self) -> &str {
         &self.package
     }
+
+    /// Minimum version of the package, if any.
+    pub fn minimum_version(&self) -> Option<&str> {
+        self.minimum_version.as_deref()
+    }
+
+    /// Name of the Debian package.
+    #[cfg(feature = "debian")]
+    fn debian_package_name(&self) -> String {
+        format!("octave-{}", self.package.to_lowercase().replace('_', "-"))
+    }
 }
 
 impl std::str::FromStr for OctavePackageDependency {
@@ -172,6 +183,13 @@ mod tests {
         assert!(any_dep.downcast_ref::<OctavePackageDependency>().is_some());
     }
 
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_octave_package_dependency_debian_package_name() {
+        let dependency = OctavePackageDependency::simple("Octave_Boost");
+        assert_eq!(dependency.debian_package_name(), "octave-octave-boost");
+    }
+
     #[test]
     fn test_octave_package_dependency_from_str_simple() {
         let dependency: OctavePackageDependency = "signal".parse().unwrap();
@@ -244,13 +262,13 @@ impl crate::dependencies::debian::IntoDebianDependency for OctavePackageDependen
         if let Some(minimum_version) = &self.minimum_version {
             Some(vec![
                 crate::dependencies::debian::DebianDependency::new_with_min_version(
-                    &format!("octave-{}", &self.package),
+                    &self.debian_package_name(),
                     &minimum_version.parse().unwrap(),
                 ),
             ])
         } else {
             Some(vec![crate::dependencies::debian::DebianDependency::new(
-                &format!("octave-{}", &self.package),
+                &self.debian_package_name(),
             )])
         }
     }
