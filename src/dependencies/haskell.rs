@@ -90,7 +90,7 @@ impl crate::dependencies::debian::IntoDebianDependency for HaskellPackageDepende
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
         let path = format!(
-            "/var/lib/ghc/package\\.conf\\.d/{}\\-.*\\.conf",
+            r"/var/lib/ghc/package\.conf\.d/{}-[0-9.]+\.conf",
             regex::escape(&self.package)
         );
 
