@@ -257,6 +257,35 @@ impl<'a> AptManager<'a> {
         )
     }
 
+    /// Add an APT repository and fetch its indexes.
+    ///
+    /// If apt-file is installed, that includes the index of the files in its
+    /// packages.
+    ///
+    /// # Arguments
+    /// * `entry` - Entry for the repository in the format of sources.list(5)
+    pub fn add_repository(&self, entry: &str) -> Result<(), Error> {
+        crate::session::with_network(self.session, || {
+            // Minimal images don't have these.
+            if entry.contains("https://") {
+                self.run_apt(vec!["update"])?;
+                self.run_apt(vec!["install", "ca-certificates"])?;
+            }
+            self.session
+                .command(vec![
+                    "sh",
+                    "-c",
+                    r#"printf '%s\n' "$1" >> /etc/apt/sources.list.d/ognibuild.list"#,
+                    "sh",
+                    entry,
+                ])
+                .cwd(std::path::Path::new("/"))
+                .user("root")
+                .check_call()?;
+            self.run_apt(vec!["update"])
+        })
+    }
+
     /// Satisfy package dependencies using APT.
     ///
     /// Fetching needs the network, which a session may be isolated from, so the
@@ -287,11 +316,7 @@ impl<'a> AptManager<'a> {
     /// * `deps` - List of dependencies to satisfy (required or conflicts)
     /// * `phase` - Which apt phase(s) to run
     pub fn satisfy_phase(&self, deps: Vec<SatisfyEntry>, phase: SatisfyPhase) -> Result<(), Error> {
-        let mut args = vec!["satisfy".to_string()];
-        if let Some(flag) = phase.flag() {
-            args.push(flag.to_string());
-        }
-        args.extend(deps.iter().map(SatisfyEntry::apt_arg));
+        let args = satisfy_args(&deps, phase);
         self.run_apt(args.iter().map(|s| s.as_str()).collect())
     }
 
@@ -356,6 +381,22 @@ impl<'a> AptManager<'a> {
             case_insensitive,
         ))
     }
+}
+
+/// Arguments for apt to satisfy dependencies.
+///
+/// Without strict pinning, apt uses repositories with a lower priority for
+/// versions that aren't available elsewhere. Versions of apt that don't know the
+/// option ignore it.
+fn satisfy_args(deps: &[SatisfyEntry], phase: SatisfyPhase) -> Vec<String> {
+    let mut args = vec![
+        "satisfy".to_string(),
+        "-o".to_string(),
+        "APT::Solver::Strict-Pinning=false".to_string(),
+    ];
+    args.extend(phase.flag().map(str::to_string));
+    args.extend(deps.iter().map(SatisfyEntry::apt_arg));
+    args
 }
 
 /// Find simple Debian dependencies for the given paths.
@@ -787,6 +828,25 @@ mod tests {
         assert_eq!(SatisfyPhase::Download.flag(), Some("--download-only"));
         assert_eq!(SatisfyPhase::Install.flag(), Some("--no-download"));
         assert_eq!(SatisfyPhase::Both.flag(), None);
+    }
+
+    #[test]
+    fn test_satisfy_args() {
+        assert_eq!(
+            vec![
+                "satisfy",
+                "-o",
+                "APT::Solver::Strict-Pinning=false",
+                "--download-only",
+                "r-cran-rjags (>= 1:5-5-0)",
+            ],
+            satisfy_args(
+                &[SatisfyEntry::Required(
+                    "r-cran-rjags (>= 1:5-5-0)".to_string()
+                )],
+                SatisfyPhase::Download
+            )
+        );
     }
 
     #[test]
