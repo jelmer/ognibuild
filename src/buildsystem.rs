@@ -756,6 +756,32 @@ impl Composer {
             None
         }
     }
+
+    /// Check whether a directory contains a Composer project with PHP code.
+    ///
+    /// JavaScript and CSS packages can also be on Packagist, but they have
+    /// nothing to autoload.
+    fn has_php_code(path: &Path) -> bool {
+        let composer_json_path = path.join("composer.json");
+        if !composer_json_path.exists() {
+            return false;
+        }
+        let composer = std::fs::read(&composer_json_path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                serde_json::from_slice::<serde_json::Value>(&text).map_err(|e| e.to_string())
+            });
+        match composer {
+            Ok(composer) => composer
+                .get("autoload")
+                .and_then(|autoload| autoload.as_object())
+                .is_some_and(|autoload| !autoload.is_empty()),
+            Err(e) => {
+                log::warn!("Unable to read {}: {}", composer_json_path.display(), e);
+                false
+            }
+        }
+    }
 }
 
 impl BuildSystem for Composer {
@@ -770,11 +796,11 @@ impl BuildSystem for Composer {
         _target_directory: &Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn test(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn build(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
@@ -791,7 +817,7 @@ impl BuildSystem for Composer {
         _installer: &dyn Installer,
         _install_target: &InstallTarget,
     ) -> Result<(), Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_dependencies(
@@ -799,7 +825,7 @@ impl BuildSystem for Composer {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<(DependencyCategory, Box<dyn Dependency>)>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn get_declared_outputs(
@@ -807,7 +833,7 @@ impl BuildSystem for Composer {
         _session: &dyn Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<InstallerError>]>,
     ) -> Result<Vec<Box<dyn Output>>, Error> {
-        todo!()
+        Err(Error::Unimplemented)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -936,6 +962,18 @@ pub fn detect_buildsystems(path: &std::path::Path) -> Vec<Box<dyn BuildSystem>> 
             ret.push(bs);
         }
     }
+    // PHP libraries often have a package.json or Makefile that is only used
+    // for development.
+    let development = ret
+        .iter()
+        .position(|bs| matches!(bs.name(), "node" | "make"));
+    let composer = ret.iter().position(|bs| bs.name() == "composer");
+    if let (Some(development), Some(composer)) = (development, composer) {
+        if development < composer && Composer::has_php_code(&path) {
+            let composer = ret.remove(composer);
+            ret.insert(development, composer);
+        }
+    }
     ret
 }
 
@@ -987,6 +1025,28 @@ mod tests {
     use super::*;
     use crate::installer::NullInstaller;
     use crate::session::plain::PlainSession;
+
+    #[test]
+    fn test_detect_buildsystems_composer() {
+        let td = tempfile::tempdir().unwrap();
+        let names = || {
+            detect_buildsystems(td.path())
+                .iter()
+                .map(|bs| bs.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        std::fs::write(td.path().join("Makefile"), "test:\n\tvendor/bin/phpunit\n").unwrap();
+        std::fs::write(td.path().join("package.json"), r#"{"name": "foo"}"#).unwrap();
+        std::fs::write(td.path().join("composer.json"), r#"{"name": "foo/foo"}"#).unwrap();
+        assert_eq!(names(), vec!["node", "make", "composer"]);
+
+        std::fs::write(
+            td.path().join("composer.json"),
+            r#"{"name": "foo/foo", "autoload": {"psr-4": {"Foo\\": "src/"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(names(), vec!["composer", "node", "make"]);
+    }
 
     #[test]
     fn test_guaranteed_which() {
