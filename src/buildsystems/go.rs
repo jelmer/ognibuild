@@ -1,5 +1,7 @@
 use crate::buildsystem::{BuildSystem, Error};
 use crate::dependencies::go::{GoDependency, GoPackageDependency};
+use crate::output::{BinaryOutput, Output};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -24,7 +26,149 @@ fn has_go_files(directory: &Path) -> bool {
     })
 }
 
+/// A package in a Go module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoPackage {
+    /// Directory with the package, relative to the root of the module.
+    pub directory: PathBuf,
+    /// Name in the package clause of its files.
+    pub name: String,
+    /// Patterns for the files that are embedded in it, relative to the root of
+    /// the module.
+    pub embedded: BTreeSet<PathBuf>,
+}
+
+impl GoPackage {
+    /// Whether this is a program rather than a library.
+    pub fn is_command(&self) -> bool {
+        self.name == "main"
+    }
+
+    /// Whether other modules can import it.
+    pub fn is_importable(&self) -> bool {
+        !self.is_command() && !self.directory.iter().any(|part| part == "internal")
+    }
+}
+
+/// The name in the package clause of a source file; None if it is never built.
+fn package_name(source: &str) -> Option<&str> {
+    let mut in_comment = false;
+    for line in source.lines().map(str::trim) {
+        if in_comment || line.starts_with("/*") {
+            in_comment = !line.contains("*/");
+        } else if line.strip_prefix("//go:build ").map(str::trim) == Some("ignore") {
+            return None;
+        } else if let Some(name) = line.strip_prefix("package ") {
+            return name
+                .split(|c: char| c == ';' || c == '/' || c.is_whitespace())
+                .next();
+        }
+    }
+    None
+}
+
+/// The patterns in the go:embed directives of a source file.
+fn embed_patterns(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .lines()
+        .filter_map(|line| line.strip_prefix("//go:embed "))
+        .flat_map(str::split_whitespace)
+        .map(|pattern| {
+            let pattern = pattern.trim_matches(['"', '`']);
+            pattern.strip_prefix("all:").unwrap_or(pattern)
+        })
+}
+
+/// Find the packages in a directory and those below it.
+fn find_packages(
+    root: &Path,
+    directory: &Path,
+    packages: &mut Vec<GoPackage>,
+) -> std::io::Result<()> {
+    let mut found_name = None;
+    let mut embedded = BTreeSet::new();
+    let mut subdirectories = vec![];
+    for entry in root.join(directory).read_dir()? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // The go command ignores these too.
+        if name.starts_with(['.', '_']) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            let ignored = ["node_modules", "testdata", "vendor"].contains(&name.as_ref());
+            // Directories with a go.mod are other modules.
+            if !ignored && !path.join("go.mod").exists() {
+                subdirectories.push(directory.join(name.as_ref()));
+            }
+            continue;
+        }
+        if !name.ends_with(".go") || name.ends_with("_test.go") || !path.is_file() {
+            continue;
+        }
+        let source = std::fs::read(&path)?;
+        let source = String::from_utf8_lossy(&source);
+        if let Some(name) = package_name(&source) {
+            found_name = Some(name.to_string());
+            embedded.extend(embed_patterns(&source).map(|pattern| directory.join(pattern)));
+        }
+    }
+    if let Some(name) = found_name {
+        packages.push(GoPackage {
+            directory: directory.to_path_buf(),
+            name,
+            embedded,
+        });
+    }
+    subdirectories.sort();
+    for subdirectory in subdirectories {
+        find_packages(root, &subdirectory, packages)?;
+    }
+    Ok(())
+}
+
 impl Golang {
+    /// The path of the module, if there is a go.mod file.
+    pub fn module_path(&self) -> std::io::Result<Option<String>> {
+        let file = match std::fs::File::open(self.path.join("go.mod")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(parse_go_mod(file)
+            .into_iter()
+            .find_map(|entry| match entry {
+                GoModEntry::Module(path) => Some(path.trim_matches('"').to_string()),
+                _ => None,
+            }))
+    }
+
+    /// The packages in the module, without those that only have tests.
+    pub fn packages(&self) -> std::io::Result<Vec<GoPackage>> {
+        let mut packages = vec![];
+        find_packages(&self.path, Path::new(""), &mut packages)?;
+        Ok(packages)
+    }
+
+    /// Name of the executable for the command in a directory.
+    fn command_name(&self, directory: &Path) -> std::io::Result<Option<String>> {
+        if let Some(name) = directory.file_name() {
+            return Ok(Some(name.to_string_lossy().into_owned()));
+        }
+        let module_path = self.module_path()?;
+        Ok(module_path.and_then(|path| {
+            let is_major_version = |part: &str| {
+                part.strip_prefix('v')
+                    .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            };
+            path.rsplit('/')
+                .find(|part| !is_major_version(part))
+                .map(str::to_string)
+        }))
+    }
+
     /// Create a new Golang build system instance.
     ///
     /// # Arguments
@@ -161,8 +305,14 @@ impl BuildSystem for Golang {
         &self,
         _session: &dyn crate::session::Session,
         _fixers: Option<&[&dyn crate::fix_build::BuildFixer<crate::installer::Error>]>,
-    ) -> Result<Vec<Box<dyn crate::output::Output>>, crate::buildsystem::Error> {
-        Err(Error::Unimplemented)
+    ) -> Result<Vec<Box<dyn Output>>, crate::buildsystem::Error> {
+        let mut ret: Vec<Box<dyn Output>> = vec![];
+        for package in self.packages()?.iter().filter(|p| p.is_command()) {
+            if let Some(name) = self.command_name(&package.directory)? {
+                ret.push(Box::new(BinaryOutput::new(&name)));
+            }
+        }
+        Ok(ret)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -273,6 +423,103 @@ fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn golang(files: &[(&str, &str)]) -> (tempfile::TempDir, Golang) {
+        let td = tempfile::tempdir().unwrap();
+        for (path, contents) in files {
+            let path = td.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let golang = Golang::new(td.path());
+        (td, golang)
+    }
+
+    #[test]
+    fn test_package_name() {
+        assert_eq!(package_name("package foo // import \"foo\"\n"), Some("foo"));
+        assert_eq!(
+            package_name("/*\npackage bar is not this\n*/\n// package baz\npackage main;\n"),
+            Some("main")
+        );
+        assert_eq!(package_name("//go:build ignore\n\npackage main\n"), None);
+        assert_eq!(
+            package_name("//go:build linux\n\npackage foo\n"),
+            Some("foo")
+        );
+        assert_eq!(package_name(""), None);
+    }
+
+    #[test]
+    fn test_packages() {
+        let (_td, golang) = golang(&[
+            (
+                "foo.go",
+                "package foo\n\n//go:embed all:web \"data/*.txt\"\nvar files embed.FS\n",
+            ),
+            ("foo_test.go", "package foo_test\n"),
+            ("gen.go", "//go:build ignore\n\npackage main\n"),
+            ("cmd/bar/main.go", "package main\n"),
+            ("internal/baz/a.go", "package baz\n\n//go:embed a.txt\n"),
+            ("onlytests/a_test.go", "package onlytests\n"),
+            ("testdata/main.go", "package main\n"),
+            ("tools/go.mod", "module example.com/foo/tools\n"),
+            ("tools/main.go", "package main\n"),
+        ]);
+        let package = |directory: &str, name: &str, embedded: &[&str]| GoPackage {
+            directory: directory.into(),
+            name: name.to_string(),
+            embedded: embedded.iter().map(PathBuf::from).collect(),
+        };
+        let packages = golang.packages().unwrap();
+        assert_eq!(
+            packages,
+            vec![
+                package("", "foo", &["data/*.txt", "web"]),
+                package("cmd/bar", "main", &[]),
+                package("internal/baz", "baz", &["internal/baz/a.txt"]),
+            ]
+        );
+        let kinds: Vec<_> = packages
+            .iter()
+            .map(|p| (p.is_command(), p.is_importable()))
+            .collect();
+        assert_eq!(kinds, vec![(false, true), (true, false), (false, false)]);
+    }
+
+    #[test]
+    fn test_module_path() {
+        let module_path = |go_mod| {
+            let (_td, golang) = golang(&[("go.mod", go_mod)]);
+            golang.module_path().unwrap()
+        };
+        assert_eq!(
+            module_path("// Foo\nmodule go.uber.org/zap // comment\n\ngo 1.21\n").as_deref(),
+            Some("go.uber.org/zap")
+        );
+        assert_eq!(
+            module_path("module \"foo.org/bar\"\n").as_deref(),
+            Some("foo.org/bar")
+        );
+        assert_eq!(module_path("go 1.21\n"), None);
+        assert_eq!(golang(&[]).1.module_path().unwrap(), None);
+    }
+
+    #[test]
+    fn test_declared_outputs() {
+        let (_td, golang) = golang(&[
+            ("go.mod", "module example.com/foo/v2\n"),
+            ("main.go", "package main\n"),
+            ("cmd/bar/main.go", "package main\n"),
+            ("api/api.go", "package api\n"),
+        ]);
+        let session = crate::session::plain::PlainSession::new();
+        let outputs = golang.get_declared_outputs(&session, None).unwrap();
+        assert_eq!(
+            format!("{:?}", outputs),
+            "[BinaryOutput(\"foo\"), BinaryOutput(\"bar\")]"
+        );
+    }
 
     fn probe_with_file(name: &str) -> bool {
         let td = tempfile::tempdir().unwrap();
