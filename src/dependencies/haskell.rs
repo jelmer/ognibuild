@@ -83,16 +83,23 @@ impl Dependency for HaskellPackageDependency {
 
 inventory::submit! { DependencyFamily::new::<HaskellPackageDependency>("haskell-package") }
 
+/// Regular expression for the file that registers any version of a package with GHC.
+#[cfg(feature = "debian")]
+fn package_conf_regex(package: &str) -> String {
+    // Names can have dashes too, so only allow versions after the last one.
+    format!(
+        r"/var/lib/ghc/package\.conf\.d/{}-[0-9.]+\.conf",
+        regex::escape(package)
+    )
+}
+
 #[cfg(feature = "debian")]
 impl crate::dependencies::debian::IntoDebianDependency for HaskellPackageDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
-        let path = format!(
-            "/var/lib/ghc/package\\.conf\\.d/{}\\-.*\\.conf",
-            regex::escape(&self.package)
-        );
+        let path = package_conf_regex(&self.package);
 
         let names = apt
             .get_packages_for_paths(vec![path.as_str()], true, false)
@@ -221,6 +228,14 @@ mod tests {
         let dependency = HaskellPackageDependency::simple("parsec");
         assert_eq!(dependency.package, "parsec");
         assert_eq!(dependency.specs, None);
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_package_conf_regex() {
+        let regex = regex::Regex::new(&package_conf_regex("tasty")).unwrap();
+        assert!(regex.is_match("/var/lib/ghc/package.conf.d/tasty-1.5.5.conf"));
+        assert!(!regex.is_match("/var/lib/ghc/package.conf.d/tasty-hunit-0.10.2.conf"));
     }
 
     #[test]
