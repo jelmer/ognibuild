@@ -5,6 +5,7 @@
 
 use crate::buildsystem::{BuildSystem, Error};
 use crate::dependencies::octave::OctavePackageDependency;
+use crate::dependencies::vague::VagueDependency;
 use crate::dependency::Dependency;
 use crate::session::Session;
 use std::path::{Path, PathBuf};
@@ -117,6 +118,17 @@ pub fn read_description<R: std::io::BufRead>(r: R) -> Result<Description, std::i
     Ok(description)
 }
 
+/// Parse an item in BuildRequires.
+///
+/// These are not Octave packages, but things to install on the system. They are
+/// hints for packagers, without fixed names.
+fn system_requirement(requirement: &str) -> VagueDependency {
+    match requirement.parse::<OctavePackageDependency>() {
+        Ok(d) => VagueDependency::new(d.package(), d.minimum_version()),
+        Err(_) => VagueDependency::simple(requirement),
+    }
+}
+
 impl Octave {
     /// Create a new Octave build system with the specified path.
     ///
@@ -137,39 +149,28 @@ impl Octave {
     /// # Returns
     /// `true` if an Octave package exists at the path, `false` otherwise
     pub fn exists(path: &Path) -> bool {
-        if !path.join("DESCRIPTION").exists() {
-            return false;
-        }
-        // Urgh, isn't there a better way to see if this is an octave package?
-        for entry in path.read_dir().unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_name().to_string_lossy().ends_with(".m") {
-                return true;
+        let path = path.join("DESCRIPTION");
+        let contents = match std::fs::read(&path) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(e) => {
+                log::warn!("Unable to read {}: {}", path.display(), e);
+                return false;
             }
-            if !entry.file_type().unwrap().is_dir() {
-                continue;
+        };
+        // Only the field names matter here, and those are ASCII.
+        let contents = String::from_utf8_lossy(&contents);
+        let fields = match read_description_fields(contents.as_bytes()) {
+            Ok(fields) => fields,
+            Err(e) => {
+                log::debug!("{} is not for an Octave package: {}", path.display(), e);
+                return false;
             }
-            match entry.path().read_dir() {
-                Ok(subentries) => {
-                    for subentry in subentries {
-                        let subentry = subentry.unwrap();
-                        if subentry.file_name().to_string_lossy().ends_with(".m") {
-                            return true;
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    log::debug!(
-                        "Permission denied while reading directory: {}",
-                        entry.path().display()
-                    );
-                }
-                Err(e) => {
-                    panic!("Error reading directory: {}", e);
-                }
-            }
-        }
-        false
+        };
+        // R packages have a DESCRIPTION too, but with a Package field.
+        ["name", "version"]
+            .iter()
+            .all(|field| fields.iter().any(|(key, _)| key == field))
     }
 
     /// Probe a directory for an Octave build system.
@@ -251,8 +252,7 @@ impl BuildSystem for Octave {
         let mut ret: Vec<(crate::buildsystem::DependencyCategory, Box<dyn Dependency>)> =
             Vec::new();
 
-        let depends = description.depends.unwrap_or_default().into_iter();
-        for depend in depends.chain(description.build_requires.unwrap_or_default()) {
+        for depend in description.depends.unwrap_or_default() {
             let dependency: OctavePackageDependency = depend.parse().map_err(invalid_data)?;
             // Packages can depend on a version of Octave, which isn't a package.
             if dependency.package() != "octave" {
@@ -261,6 +261,12 @@ impl BuildSystem for Octave {
                     Box::new(dependency),
                 ));
             }
+        }
+        for requirement in description.build_requires.unwrap_or_default() {
+            ret.push((
+                crate::buildsystem::DependencyCategory::Build,
+                Box::new(system_requirement(&requirement)),
+            ));
         }
 
         Ok(ret)
@@ -323,5 +329,62 @@ mod tests {
         assert!(Octave::probe(td.path()).is_none());
         std::fs::write(td.path().join("DESCRIPTION"), DESCRIPTION).unwrap();
         assert_eq!("octave", Octave::probe(td.path()).unwrap().name());
+    }
+
+    #[test]
+    fn test_probe_only_compiled() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("DESCRIPTION"), DESCRIPTION).unwrap();
+        std::fs::create_dir(td.path().join("src")).unwrap();
+        std::fs::write(td.path().join("src/foo.cc"), "").unwrap();
+        assert_eq!("octave", Octave::probe(td.path()).unwrap().name());
+    }
+
+    #[test]
+    fn test_probe_other_description() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("foo.m"), "").unwrap();
+        for contents in ["Some text.\n", "Package: foo\nVersion: 1.0\n"] {
+            std::fs::write(td.path().join("DESCRIPTION"), contents).unwrap();
+            assert!(Octave::probe(td.path()).is_none());
+        }
+    }
+
+    #[test]
+    fn test_declared_dependencies() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(
+            td.path().join("DESCRIPTION"),
+            "Name: mpi\n\
+            Version: 1.0\n\
+            Depends: octave (>= 6.0.0), struct (>= 1.0)\n\
+            BuildRequires: mpi, libsqlite3-dev (>= 3.8), libfoo-2.18 [CPU]\n",
+        )
+        .unwrap();
+        let session = crate::session::plain::PlainSession::new();
+        let dependencies = Octave::new(td.path().to_path_buf())
+            .get_declared_dependencies(&session, None)
+            .unwrap();
+
+        let packages = dependencies
+            .iter()
+            .filter_map(|(_, d)| d.as_any().downcast_ref::<OctavePackageDependency>())
+            .map(|d| (d.package(), d.minimum_version()))
+            .collect::<Vec<_>>();
+        assert_eq!(packages, vec![("struct", Some("1.0"))]);
+
+        let requirements = dependencies
+            .iter()
+            .filter_map(|(_, d)| d.as_any().downcast_ref::<VagueDependency>())
+            .map(|d| (d.name.as_str(), d.minimum_version.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            requirements,
+            vec![
+                ("mpi", None),
+                ("libsqlite3-dev", Some("3.8")),
+                ("libfoo-2.18 [CPU]", None)
+            ]
+        );
     }
 }
