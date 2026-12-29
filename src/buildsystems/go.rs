@@ -8,6 +8,22 @@ pub struct Golang {
     path: PathBuf,
 }
 
+/// Whether there are Go files directly in a directory.
+fn has_go_files(directory: &Path) -> bool {
+    let entries = match directory.read_dir() {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            log::debug!("Permission denied reading {:?}", directory);
+            return false;
+        }
+        Err(e) => panic!("Error reading {:?}: {:?}", directory, e),
+    };
+    entries.map(|entry| entry.unwrap()).any(|entry| {
+        entry.file_type().unwrap().is_file()
+            && entry.path().extension() == Some(std::ffi::OsStr::new("go"))
+    })
+}
+
 impl Golang {
     /// Create a new Golang build system instance.
     ///
@@ -24,7 +40,8 @@ impl Golang {
 
     /// Probe a directory to check if it contains a Go project.
     ///
-    /// Checks for go.mod, go.sum, or .go files in subdirectories.
+    /// Checks for go.mod, go.sum, or .go files in the directory itself, in its
+    /// subdirectories or in those of cmd/.
     ///
     /// # Arguments
     /// * `path` - Path to check for Go project files
@@ -38,29 +55,20 @@ impl Golang {
         if path.join("go.sum").exists() {
             return Some(Box::new(Self::new(path)));
         }
-        for entry in path.read_dir().unwrap() {
-            let entry = entry.unwrap();
-            if !entry.file_type().unwrap().is_dir() {
-                continue;
-            }
-            match entry.path().read_dir() {
-                Ok(d) => {
-                    for subentry in d {
-                        let subentry = subentry.unwrap();
-                        if subentry.file_type().unwrap().is_file()
-                            && subentry.path().extension() == Some(std::ffi::OsStr::new("go"))
-                        {
-                            return Some(Box::new(Self::new(path)));
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    // Ignore permission denied errors.
-                    log::debug!("Permission denied reading {:?}", entry.path());
-                }
-                Err(e) => {
-                    panic!("Error reading {:?}: {:?}", entry.path(), e);
-                }
+        // Projects from before modules only have Go files.
+        if has_go_files(path) {
+            return Some(Box::new(Self::new(path)));
+        }
+        let commands = path.join("cmd");
+        let subdirectories = [path, commands.as_path()]
+            .into_iter()
+            .filter(|directory| directory.is_dir())
+            .flat_map(|directory| directory.read_dir().unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_dir());
+        for subdirectory in subdirectories {
+            if has_go_files(&subdirectory.path()) {
+                return Some(Box::new(Self::new(path)));
             }
         }
         None
@@ -275,6 +283,24 @@ fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_with_file(name: &str) -> bool {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+        Golang::probe(td.path()).is_some()
+    }
+
+    #[test]
+    fn test_probe() {
+        assert!(probe_with_file("go.mod"));
+        assert!(probe_with_file("foo.go"));
+        assert!(probe_with_file("foo/foo.go"));
+        assert!(probe_with_file("cmd/foo/main.go"));
+        assert!(!probe_with_file("bindings/go/foo.go"));
+        assert!(!probe_with_file("foo.c"));
+    }
 
     #[test]
     fn test_parse_go_mod_directives() {
