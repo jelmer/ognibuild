@@ -17,40 +17,14 @@ pub struct Octave {
     path: PathBuf,
 }
 
-#[allow(dead_code)]
-/// Version information for an Octave package.
-///
-/// Represents a semantic version with major, minor, and patch components.
-pub struct Version {
-    major: u32,
-    minor: u32,
-    patch: u32,
-}
-
-impl std::str::FromStr for Version {
-    type Err = std::num::ParseIntError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut parts = s.splitn(3, '.');
-        let major = parts.next().unwrap().parse()?;
-        let minor = parts.next().unwrap().parse()?;
-        let patch = parts.next().unwrap().parse()?;
-        Ok(Self {
-            major,
-            minor,
-            patch,
-        })
-    }
-}
-
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 /// Metadata for an Octave package.
 ///
 /// Contains the package information from the DESCRIPTION file, including
 /// name, version, dependencies, and other metadata.
 pub struct Description {
     name: Option<String>,
-    version: Option<Version>,
+    version: Option<String>,
     description: Option<String>,
     date: Option<String>,
     author: Option<String>,
@@ -65,34 +39,43 @@ pub struct Description {
     build_requires: Option<Vec<String>>,
 }
 
+fn invalid_data(message: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+}
+
+/// Read the fields in a DESCRIPTION file, with the names in lowercase.
 fn read_description_fields<R: std::io::BufRead>(
     r: R,
 ) -> Result<Vec<(String, String)>, std::io::Error> {
-    let mut fields = Vec::new();
-    let mut lines = r.lines();
-    let line = lines.next().unwrap()?;
-    loop {
-        if line.is_empty() {
-            break;
-        }
-        if line.starts_with('#') {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for line in r.lines() {
+        let line = line?;
+        if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut parts = line.splitn(2, ": ");
-        let key = parts.next().unwrap().to_string();
-        let mut value = parts.next().unwrap().to_string();
-        for line in lines.by_ref() {
-            let line = line?;
-            if line.starts_with(' ') {
-                value.push_str(line.trim_start());
-            } else if line.starts_with('#') {
-            } else {
-                fields.push((key, value));
-                break;
-            }
+        if line.starts_with([' ', '\t']) {
+            let (_, value) = fields
+                .last_mut()
+                .ok_or_else(|| invalid_data(format!("continuation without a field: {line}")))?;
+            value.push(' ');
+            value.push_str(line.trim());
+            continue;
         }
+        let (key, value) = line
+            .split_once(':')
+            .ok_or_else(|| invalid_data(format!("line without a field: {line}")))?;
+        fields.push((key.trim().to_lowercase(), value.trim().to_string()));
     }
     Ok(fields)
+}
+
+/// Split a comma-separated list.
+fn split_list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 /// Read an Octave package description from a reader.
@@ -108,42 +91,26 @@ pub fn read_description<R: std::io::BufRead>(r: R) -> Result<Description, std::i
     let mut description = Description::default();
     for (key, value) in read_description_fields(r)?.into_iter() {
         match key.as_str() {
-            "Package" => description.name = Some(value),
-            "Version" => description.version = Some(value.parse().unwrap()),
-            "Description" => description.description = Some(value),
-            "Date" => description.date = Some(value),
-            "Author" => description.author = Some(value),
-            "Maintainer" => description.maintainer = Some(value),
-            "Title" => description.title = Some(value),
-            "Categories" => {
-                description.categories =
-                    Some(value.split(',').map(|s| s.trim().to_string()).collect())
+            "name" => description.name = Some(value),
+            "version" => description.version = Some(value),
+            "description" => description.description = Some(value),
+            "date" => description.date = Some(value),
+            "author" => description.author = Some(value),
+            "maintainer" => description.maintainer = Some(value),
+            "title" => description.title = Some(value),
+            "categories" => description.categories = Some(split_list(&value)),
+            "problems" => description.problems = Some(split_list(&value)),
+            "url" => {
+                let urls = split_list(&value).into_iter().map(|url| {
+                    url.parse()
+                        .map_err(|e| invalid_data(format!("invalid URL {url}: {e}")))
+                });
+                description.url = Some(urls.collect::<Result<_, _>>()?);
             }
-            "Problems" => {
-                description.problems =
-                    Some(value.split(',').map(|s| s.trim().to_string()).collect())
-            }
-            "URL" => {
-                description.url = Some(
-                    value
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .map(|s| s.parse().unwrap())
-                        .collect::<Vec<url::Url>>(),
-                )
-            }
-            "Depends" => {
-                description.depends = Some(value.split(',').map(|s| s.trim().to_string()).collect())
-            }
-            "License" => description.license = Some(value),
-            "SystemRequirements" => {
-                description.system_requirements =
-                    Some(value.split(',').map(|s| s.trim().to_string()).collect())
-            }
-            "BuildRequires" => {
-                description.build_requires =
-                    Some(value.split(',').map(|s| s.trim().to_string()).collect())
-            }
+            "depends" => description.depends = Some(split_list(&value)),
+            "license" => description.license = Some(value),
+            "systemrequirements" => description.system_requirements = Some(split_list(&value)),
+            "buildrequires" => description.build_requires = Some(split_list(&value)),
             name => log::warn!("Unknown field in DESCRIPTION: {}", name),
         }
     }
@@ -170,7 +137,7 @@ impl Octave {
     /// # Returns
     /// `true` if an Octave package exists at the path, `false` otherwise
     pub fn exists(path: &Path) -> bool {
-        if path.join("DESCRIPTION").exists() {
+        if !path.join("DESCRIPTION").exists() {
             return false;
         }
         // Urgh, isn't there a better way to see if this is an octave package?
@@ -278,20 +245,22 @@ impl BuildSystem for Octave {
         Vec<(crate::buildsystem::DependencyCategory, Box<dyn Dependency>)>,
         crate::buildsystem::Error,
     > {
-        let f = std::fs::File::open(self.path.join("DESCRIPTION")).unwrap();
-        let description = read_description(std::io::BufReader::new(f)).unwrap();
+        let f = std::fs::File::open(self.path.join("DESCRIPTION"))?;
+        let description = read_description(std::io::BufReader::new(f))?;
 
         let mut ret: Vec<(crate::buildsystem::DependencyCategory, Box<dyn Dependency>)> =
             Vec::new();
 
-        for depend in description.depends.unwrap_or_default() {
-            let d: OctavePackageDependency = depend.parse().unwrap();
-            ret.push((crate::buildsystem::DependencyCategory::Build, Box::new(d)));
-        }
-
-        for build_require in description.build_requires.unwrap_or_default() {
-            let d: OctavePackageDependency = build_require.parse().unwrap();
-            ret.push((crate::buildsystem::DependencyCategory::Build, Box::new(d)));
+        let depends = description.depends.unwrap_or_default().into_iter();
+        for depend in depends.chain(description.build_requires.unwrap_or_default()) {
+            let dependency: OctavePackageDependency = depend.parse().map_err(invalid_data)?;
+            // Packages can depend on a version of Octave, which isn't a package.
+            if dependency.package() != "octave" {
+                ret.push((
+                    crate::buildsystem::DependencyCategory::Build,
+                    Box::new(dependency),
+                ));
+            }
         }
 
         Ok(ret)
@@ -307,5 +276,52 @@ impl BuildSystem for Octave {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DESCRIPTION: &str = "# A comment\n\
+        name: statistics\n\
+        Version: 0.4.8-SNAPSHOT\n\
+        Description: The Statistics package\n  for GNU Octave.\n\
+        Categories: Statistics, Data\n\
+        Depends: octave (>= 12.0.0), datatypes(>=1.5.0)\n\
+        Url: https://github.com/gnu-octave/statistics\n\
+        \n";
+
+    #[test]
+    fn test_read_description() {
+        assert_eq!(
+            Description {
+                name: Some("statistics".to_string()),
+                version: Some("0.4.8-SNAPSHOT".to_string()),
+                description: Some("The Statistics package for GNU Octave.".to_string()),
+                categories: Some(vec!["Statistics".to_string(), "Data".to_string()]),
+                depends: Some(vec![
+                    "octave (>= 12.0.0)".to_string(),
+                    "datatypes(>=1.5.0)".to_string()
+                ]),
+                url: Some(vec!["https://github.com/gnu-octave/statistics"
+                    .parse()
+                    .unwrap()]),
+                ..Default::default()
+            },
+            read_description(DESCRIPTION.as_bytes()).unwrap()
+        );
+        assert!(read_description("foo".as_bytes()).is_err());
+        assert!(read_description(" foo".as_bytes()).is_err());
+    }
+
+    #[test]
+    fn test_probe() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir(td.path().join("inst")).unwrap();
+        std::fs::write(td.path().join("inst/foo.m"), "").unwrap();
+        assert!(Octave::probe(td.path()).is_none());
+        std::fs::write(td.path().join("DESCRIPTION"), DESCRIPTION).unwrap();
+        assert_eq!("octave", Octave::probe(td.path()).unwrap().name());
     }
 }

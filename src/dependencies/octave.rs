@@ -26,19 +26,24 @@ impl OctavePackageDependency {
             minimum_version: None,
         }
     }
+
+    /// Name of the package.
+    pub fn package(&self) -> &str {
+        &self.package
+    }
 }
 
 impl std::str::FromStr for OctavePackageDependency {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if let Some((_, name, min_version)) = lazy_regex::regex_captures!("(.*) \\(>= (.*)\\)", s) {
-            Ok(Self::new(name, Some(min_version)))
-        } else if !s.contains(" ") {
-            Ok(Self::simple(s))
-        } else {
-            Err(format!("Failed to parse Octave package dependency: {}", s))
-        }
+        let (_, name, _, operator, version) = lazy_regex::regex_captures!(
+            r"^([^\s()]+)\s*(\(\s*(>=|<=|==|>|<)\s*([^\s()]+)\s*\))?$",
+            s.trim()
+        )
+        .ok_or_else(|| format!("Failed to parse Octave package dependency: {}", s))?;
+        // TODO: Support the other operators.
+        Ok(Self::new(name, (operator == ">=").then_some(version)))
     }
 }
 
@@ -179,6 +184,20 @@ mod tests {
         let dependency: OctavePackageDependency = "signal (>= 1.0.0)".parse().unwrap();
         assert_eq!(dependency.package, "signal");
         assert_eq!(dependency.minimum_version, Some("1.0.0".to_string()));
+    }
+
+    #[test]
+    fn test_octave_package_dependency_from_str_without_spaces() {
+        let dependency: OctavePackageDependency = "datatypes(>=1.5.0)".parse().unwrap();
+        assert_eq!(dependency.package, "datatypes");
+        assert_eq!(dependency.minimum_version, Some("1.5.0".to_string()));
+    }
+
+    #[test]
+    fn test_octave_package_dependency_from_str_maximum() {
+        let dependency: OctavePackageDependency = "octave (< 7.1.0)".parse().unwrap();
+        assert_eq!(dependency.package, "octave");
+        assert_eq!(dependency.minimum_version, None);
     }
 
     #[test]
