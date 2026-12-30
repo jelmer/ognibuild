@@ -445,7 +445,7 @@ impl BuildSystem for PerlBuildTiny {
                 Err(AnalyzedError::Unidentified { lines, .. })
                     if lines.iter().any(|l| l.contains("No such action 'dist'")) =>
                 {
-                    unimplemented!("Module::Build::Tiny dist command not supported");
+                    return Err(crate::buildsystem::Error::Unimplemented);
                 }
                 other => other,
             }?;
@@ -583,5 +583,34 @@ impl BuildSystem for PerlBuildTiny {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn test_module_build_tiny_without_dist_action() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir(td.path().join("dist")).unwrap();
+        std::fs::write(td.path().join("Build.PL"), "1;\n").unwrap();
+        let build = td.path().join("Build");
+        std::fs::write(&build, "#!/bin/sh\necho \"No such action '$1'\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(td.path()).unwrap();
+        let result = PerlBuildTiny::new(td.path().to_path_buf()).dist(
+            &session,
+            &crate::installer::NullInstaller::new(),
+            td.path(),
+            true,
+        );
+        assert!(
+            matches!(result, Err(crate::buildsystem::Error::Unimplemented)),
+            "{result:?}"
+        );
     }
 }

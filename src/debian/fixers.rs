@@ -381,9 +381,9 @@ fn fix_missing_makefile_pl(
         && context.has_filename(Path::new("dist.ini"))
     {
         // TODO(jelmer): add dist-zilla add-on to debhelper
-        unimplemented!()
+        log::warn!("Not fixing the missing Makefile.PL of a Dist::Zilla package");
     }
-    return Ok(false);
+    Ok(false)
 }
 
 fn debcargo_coerce_unacceptable_prerelease(
