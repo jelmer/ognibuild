@@ -257,6 +257,23 @@ impl<'a> AptManager<'a> {
         )
     }
 
+    /// Find the newest version of a package.
+    ///
+    /// # Arguments
+    /// * `name` - Name of the package
+    ///
+    /// # Returns
+    /// The version, or None if there is no such package
+    pub fn package_version(&self, name: &str) -> Result<Option<Version>, Error> {
+        let output = self.session.check_output(
+            vec!["apt-cache", "madison", name],
+            Some(std::path::Path::new("/")),
+            None,
+            None,
+        )?;
+        Ok(newest_version(&String::from_utf8_lossy(&output)))
+    }
+
     /// Satisfy package dependencies using APT.
     ///
     /// Fetching needs the network, which a session may be isolated from, so the
@@ -356,6 +373,14 @@ impl<'a> AptManager<'a> {
             case_insensitive,
         ))
     }
+}
+
+/// Find the newest version in the output of "apt-cache madison".
+fn newest_version(output: &str) -> Option<Version> {
+    output
+        .lines()
+        .filter_map(|line| line.split('|').nth(1)?.trim().parse().ok())
+        .max()
 }
 
 /// Find simple Debian dependencies for the given paths.
@@ -781,6 +806,14 @@ impl<'a> Installer for AptInstaller<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_newest_version() {
+        let output = " r-cran-mass | 7.3-65-1 | http://deb.debian.org/debian trixie/main amd64 Packages\n \
+                       r-cran-mass | 7.3-66-1 | http://deb.debian.org/debian sid/main amd64 Packages\n";
+        assert_eq!(Some("7.3-66-1".parse().unwrap()), newest_version(output));
+        assert_eq!(None, newest_version(""));
+    }
 
     #[test]
     fn test_satisfy_phase_flag() {
