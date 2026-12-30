@@ -67,6 +67,7 @@ pub fn dist(
     if let Some(version) = version {
         // TODO(jelmer): Shouldn't include backend-specific code here
         std::env::set_var("SETUPTOOLS_SCM_PRETEND_VERSION", version);
+        std::env::set_var("PDM_BUILD_SCM_VERSION", version);
     }
 
     // TODO(jelmer): use scan_buildsystems to also look in subdirectories

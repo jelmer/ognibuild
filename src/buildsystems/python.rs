@@ -1379,7 +1379,9 @@ version = "1.0"
         assert_eq!(commands(), Vec::<Vec<String>>::new());
     }
 
+    // Importing setuptools from several threads at once can deadlock.
     #[test]
+    #[serial_test::serial(cwd)]
     fn test_pep517_build_and_clean() {
         if !setuptools_available() || !Python::attach(|py| py.import("build").is_ok()) {
             return;
