@@ -77,6 +77,56 @@ mod tests {
         assert_eq!(go_dep.package, "github.com/pkg/errors");
     }
 
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_go_package_dependency_debian() {
+        use crate::dependencies::debian::IntoDebianDependency;
+        let session = crate::session::plain::PlainSession::new();
+        let apt = crate::debian::apt::AptManager::new(&session, None);
+        let files = [
+            ("dep/go.mod", "golang-dep-dev"),
+            ("dep/sub/sub.go", "golang-dep-dev"),
+            ("both/go.mod", "golang-both-dev"),
+            ("both/v3/go.mod", "golang-both-v3-dev"),
+        ];
+        apt.set_searchers(vec![Box::new(
+            crate::debian::file_search::MemoryAptSearcher::new(
+                files
+                    .into_iter()
+                    .map(|(path, package)| {
+                        (
+                            format!("/usr/share/gocode/src/example.org/{}", path).into(),
+                            package.to_string(),
+                        )
+                    })
+                    .collect(),
+            ),
+        )]);
+        let lookup = |package: &str| {
+            GoPackageDependency::simple(package)
+                .try_into_debian_dependency(&apt)
+                .map(|deps| {
+                    deps.iter()
+                        .map(|dep| dep.relation_string())
+                        .collect::<Vec<_>>()
+                })
+        };
+        let found = |relation: &str| Some(vec![relation.to_string()]);
+        assert_eq!(lookup("example.org/dep"), found("golang-dep-dev"));
+        assert_eq!(
+            lookup("example.org/dep/v2"),
+            found("golang-dep-dev (>= 2~)")
+        );
+        assert_eq!(
+            lookup("example.org/dep/v12/sub"),
+            found("golang-dep-dev (>= 12~)")
+        );
+        assert_eq!(lookup("example.org/both/v3"), found("golang-both-v3-dev"));
+        assert_eq!(lookup("example.org/dep/v1"), None);
+        assert_eq!(lookup("example.org/dep/v2/missing"), None);
+        assert_eq!(lookup("example.org/missing/v2"), None);
+    }
+
     #[test]
     fn test_go_dependency_new() {
         let dependency = GoDependency::new(Some("1.16"));
@@ -167,27 +217,37 @@ impl crate::dependencies::debian::IntoDebianDependency for GoPackageDependency {
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> std::option::Option<std::vec::Vec<crate::dependencies::debian::DebianDependency>> {
-        use std::path::Path;
+        use crate::dependencies::debian::DebianDependency;
 
-        let names = apt
-            .get_packages_for_paths(
-                vec![Path::new("/usr/share/gocode/src")
-                    .join(regex::escape(&self.package))
-                    .join(".*")
-                    .to_str()
-                    .unwrap()],
+        let find = |package: &str| {
+            apt.get_packages_for_paths(
+                vec![&format!(
+                    "/usr/share/gocode/src/{}/.*",
+                    regex::escape(package)
+                )],
                 true,
                 false,
             )
-            .unwrap();
+            .unwrap()
+        };
+
+        let names = find(&self.package);
+        if !names.is_empty() {
+            return Some(names.iter().map(|n| DebianDependency::new(n)).collect());
+        }
+
+        // Go also finds example.org/foo/v2 in example.org/foo if the go.mod there is for v2.
+        let (_, module, major, subpackage) =
+            lazy_regex::regex_captures!(r"^(.+?)/v([2-9]|[1-9][0-9]+)(/.*)?$", &self.package)?;
+        let min_version = format!("{}~", major).parse().unwrap();
+        let names = find(&format!("{}{}", module, subpackage));
         if names.is_empty() {
             return None;
         }
-
         Some(
             names
                 .iter()
-                .map(|name| crate::dependencies::debian::DebianDependency::new(name))
+                .map(|n| DebianDependency::new_with_min_version(n, &min_version))
                 .collect(),
         )
     }
