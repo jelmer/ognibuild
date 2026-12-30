@@ -79,10 +79,77 @@ fn embed_patterns(source: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Find the packages in a directory and those below it.
+/// A module in a subdirectory of another one, with its own go.mod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NestedModule {
+    /// Directory with the module, relative to the root of the outer one.
+    pub directory: PathBuf,
+    /// Import path of the module.
+    pub path: String,
+    /// Whether the outer module needs it, possibly by way of others.
+    pub required: bool,
+}
+
+/// Whether the go command ignores a directory.
+fn is_ignored(name: &str) -> bool {
+    name.starts_with(['.', '_']) || ["node_modules", "testdata", "vendor"].contains(&name)
+}
+
+/// Parse the go.mod file in a directory, if it has one.
+fn read_go_mod(directory: &Path) -> std::io::Result<Option<Vec<GoModEntry>>> {
+    match std::fs::File::open(directory.join("go.mod")) {
+        Ok(file) => Ok(Some(parse_go_mod(file))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The path of the module that a go.mod file is for.
+fn module_path(entries: &[GoModEntry]) -> Option<&str> {
+    entries.iter().find_map(|entry| match entry {
+        GoModEntry::Module(path) => Some(path.trim_matches('"')),
+        _ => None,
+    })
+}
+
+/// Paths of the modules that a go.mod file requires.
+fn required_modules(entries: &[GoModEntry]) -> impl Iterator<Item = &str> {
+    entries.iter().filter_map(|entry| match entry {
+        GoModEntry::Require(path, _version) => Some(path.as_str()),
+        _ => None,
+    })
+}
+
+/// Find the directories below another one that have a go.mod file.
+fn find_go_mods(
+    root: &Path,
+    directory: &Path,
+    found: &mut Vec<(PathBuf, Vec<GoModEntry>)>,
+) -> std::io::Result<()> {
+    let mut subdirectories = vec![];
+    for entry in root.join(directory).read_dir()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir() && !is_ignored(&name.to_string_lossy()) {
+            subdirectories.push(directory.join(name));
+        }
+    }
+    subdirectories.sort();
+    for subdirectory in subdirectories {
+        if let Some(entries) = read_go_mod(&root.join(&subdirectory))? {
+            found.push((subdirectory.clone(), entries));
+        }
+        find_go_mods(root, &subdirectory, found)?;
+    }
+    Ok(())
+}
+
+/// Find the packages in a directory and those below it, except for those in other
+/// modules than the given ones.
 fn find_packages(
     root: &Path,
     directory: &Path,
+    modules: &[NestedModule],
     packages: &mut Vec<GoPackage>,
 ) -> std::io::Result<()> {
     let mut found_name = None;
@@ -98,10 +165,11 @@ fn find_packages(
             continue;
         }
         if entry.file_type()?.is_dir() {
-            let ignored = ["node_modules", "testdata", "vendor"].contains(&name.as_ref());
-            // Directories with a go.mod are other modules.
-            if !ignored && !path.join("go.mod").exists() {
-                subdirectories.push(directory.join(name.as_ref()));
+            let subdirectory = directory.join(name.as_ref());
+            let is_ours = !path.join("go.mod").exists()
+                || modules.iter().any(|m| m.directory == subdirectory);
+            if !is_ignored(&name) && is_ours {
+                subdirectories.push(subdirectory);
             }
             continue;
         }
@@ -124,7 +192,7 @@ fn find_packages(
     }
     subdirectories.sort();
     for subdirectory in subdirectories {
-        find_packages(root, &subdirectory, packages)?;
+        find_packages(root, &subdirectory, modules, packages)?;
     }
     Ok(())
 }
@@ -132,23 +200,51 @@ fn find_packages(
 impl Golang {
     /// The path of the module, if there is a go.mod file.
     pub fn module_path(&self) -> std::io::Result<Option<String>> {
-        let file = match std::fs::File::open(self.path.join("go.mod")) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        Ok(parse_go_mod(file)
-            .into_iter()
-            .find_map(|entry| match entry {
-                GoModEntry::Module(path) => Some(path.trim_matches('"').to_string()),
-                _ => None,
-            }))
+        let entries = read_go_mod(&self.path)?.unwrap_or_default();
+        Ok(module_path(&entries).map(str::to_string))
     }
 
-    /// The packages in the module, without those that only have tests.
+    /// The modules in subdirectories, including those in other nested modules.
+    pub fn nested_modules(&self) -> std::io::Result<Vec<NestedModule>> {
+        let mut found = vec![];
+        find_go_mods(&self.path, Path::new(""), &mut found)?;
+        let root = read_go_mod(&self.path)?.unwrap_or_default();
+        let mut required = BTreeSet::new();
+        let mut pending: Vec<&str> = required_modules(&root).collect();
+        while let Some(path) = pending.pop() {
+            let module = found.iter().find(|(_, m)| module_path(m) == Some(path));
+            if let Some((_, entries)) = module {
+                if required.insert(path) {
+                    pending.extend(required_modules(entries));
+                }
+            }
+        }
+        Ok(found
+            .iter()
+            .filter_map(|(directory, entries)| {
+                let path = module_path(entries)?;
+                Some(NestedModule {
+                    directory: directory.clone(),
+                    path: path.to_string(),
+                    required: required.contains(path),
+                })
+            })
+            .collect())
+    }
+
+    /// The nested modules that this one needs.
+    fn required_nested_modules(&self) -> std::io::Result<Vec<NestedModule>> {
+        let mut modules = self.nested_modules()?;
+        modules.retain(|module| module.required);
+        Ok(modules)
+    }
+
+    /// The packages in the module and in the nested modules that it needs, without
+    /// those that only have tests.
     pub fn packages(&self) -> std::io::Result<Vec<GoPackage>> {
         let mut packages = vec![];
-        find_packages(&self.path, Path::new(""), &mut packages)?;
+        let modules = self.required_nested_modules()?;
+        find_packages(&self.path, Path::new(""), &modules, &mut packages)?;
         Ok(packages)
     }
 
@@ -288,17 +384,27 @@ impl BuildSystem for Golang {
         )>,
         crate::buildsystem::Error,
     > {
-        let mut ret = vec![];
-        let go_mod_path = self.path.join("go.mod");
-        if go_mod_path.exists() {
-            let f = std::fs::File::open(go_mod_path).unwrap();
-            ret.extend(
-                go_mod_dependencies(f)
+        let mut entries = read_go_mod(&self.path)?.unwrap_or_default();
+        // These come with the project.
+        let modules = self.required_nested_modules()?;
+        let mut seen: BTreeSet<String> = modules.iter().map(|m| m.path.clone()).collect();
+        seen.extend(self.module_path()?);
+        for module in &modules {
+            let nested = read_go_mod(&self.path.join(&module.directory))?.unwrap_or_default();
+            entries.extend(
+                nested
                     .into_iter()
-                    .map(|dep| (crate::buildsystem::DependencyCategory::Build, dep)),
+                    .filter(|entry| matches!(entry, GoModEntry::Require(..))),
             );
         }
-        Ok(ret)
+        entries.retain(|entry| match entry {
+            GoModEntry::Require(path, _version) => seen.insert(path.clone()),
+            _ => true,
+        });
+        Ok(go_mod_dependencies(entries)
+            .into_iter()
+            .map(|dep| (crate::buildsystem::DependencyCategory::Build, dep))
+            .collect())
     }
 
     fn get_declared_outputs(
@@ -397,9 +503,9 @@ fn parse_go_mod<R: std::io::Read>(f: R) -> Vec<GoModEntry> {
     ret
 }
 
-fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency::Dependency>> {
+fn go_mod_dependencies(entries: Vec<GoModEntry>) -> Vec<Box<dyn crate::dependency::Dependency>> {
     let mut ret: Vec<Box<dyn crate::dependency::Dependency>> = vec![];
-    for entry in parse_go_mod(r) {
+    for entry in entries {
         match entry {
             GoModEntry::Go(version) => {
                 ret.push(Box::new(GoDependency::new(Some(&version))));
@@ -493,6 +599,63 @@ mod tests {
             .map(|p| (p.is_command(), p.is_importable()))
             .collect();
         assert_eq!(kinds, vec![(false, true), (true, false), (false, false)]);
+    }
+
+    #[test]
+    fn test_nested_modules() {
+        let (_td, golang) = golang(&[
+            (
+                "go.mod",
+                "module example.com/foo/v3\n\ngo 1.24\n\nrequire (\n\
+                 \texample.com/foo/client/v3 v3.1.0\n\texample.com/bar v1.0.0\n)\n",
+            ),
+            ("foo.go", "package foo\n"),
+            (
+                "client/go.mod",
+                "module example.com/foo/client/v3\n\n\
+                 require example.com/foo/api/v3 v3.1.0\nrequire example.com/bar v1.1.0\n",
+            ),
+            ("client/client.go", "package client\n"),
+            (
+                "api/go.mod",
+                "module example.com/foo/api/v3\n\n\
+                 require example.com/foo/v3 v3.0.0\nrequire example.com/baz v0.1.0\n",
+            ),
+            ("api/v1/api.go", "package v1\n"),
+            (
+                "tools/go.mod",
+                "module example.com/foo/tools\n\nrequire example.com/linter v1.0.0\n",
+            ),
+            ("tools/main.go", "package main\n"),
+            ("client/testdata/go.mod", "module example.com/testdata\n"),
+        ]);
+        let module = |directory: &str, path: &str, required| NestedModule {
+            directory: directory.into(),
+            path: path.to_string(),
+            required,
+        };
+        assert_eq!(
+            golang.nested_modules().unwrap(),
+            vec![
+                module("api", "example.com/foo/api/v3", true),
+                module("client", "example.com/foo/client/v3", true),
+                module("tools", "example.com/foo/tools", false),
+            ]
+        );
+        let packages = golang.packages().unwrap();
+        assert_eq!(
+            packages.iter().map(|p| &p.directory).collect::<Vec<_>>(),
+            vec![Path::new(""), Path::new("api/v1"), Path::new("client")]
+        );
+        let session = crate::session::plain::PlainSession::new();
+        let dependencies = golang.get_declared_dependencies(&session, None).unwrap();
+        let mut required: Vec<_> = dependencies
+            .iter()
+            .filter_map(|(_, dep)| dep.as_any().downcast_ref::<GoPackageDependency>())
+            .map(|dep| dep.package.as_str())
+            .collect();
+        required.sort();
+        assert_eq!(required, vec!["example.com/bar", "example.com/baz"]);
     }
 
     #[test]
