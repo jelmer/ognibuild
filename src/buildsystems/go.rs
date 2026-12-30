@@ -377,20 +377,18 @@ fn parse_go_mod<R: std::io::Read>(f: R) -> Vec<GoModEntry> {
         .filter(|l| !l.ends_with("// indirect"))
         .map(|l| l.split("//").next().unwrap().to_string())
         .collect::<Vec<_>>();
-    let mut line_iter = lines.iter();
-    while let Some(mut line) = line_iter.next() {
-        let parts = line.trim().split(" ").collect::<Vec<_>>();
-        if parts.is_empty() || parts == [""] {
-            continue;
-        }
-        if parts.len() == 2 && parts[1] == "(" {
-            line = line_iter.next().unwrap();
-            while line.trim() != ")" {
-                ret.push(GoModEntry::parse(
-                    parts[0],
-                    line.trim().split(' ').collect::<Vec<_>>().as_slice(),
-                ));
-                line = line_iter.next().expect("unexpected EOF");
+    let mut lines = lines
+        .iter()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|parts| !parts.is_empty());
+    while let Some(parts) = lines.next() {
+        if let [name, "("] = parts[..] {
+            loop {
+                let args = lines.next().expect("unexpected EOF");
+                if args == [")"] {
+                    break;
+                }
+                ret.push(GoModEntry::parse(name, &args));
             }
         } else {
             ret.push(GoModEntry::parse(parts[0], &parts[1..]));
@@ -567,6 +565,21 @@ mod tests {
                 GoModEntry::Ignore("./node_modules".to_string()),
             ],
             parse_go_mod(go_mod.as_bytes())
+        );
+    }
+
+    #[test]
+    fn test_blank_lines_in_block() {
+        let entries = parse_go_mod(
+            "require (\n\texample.com/a  v1.0.0\n\n\t// Comment\n\texample.com/b v1.1.0\n)\n"
+                .as_bytes(),
+        );
+        assert_eq!(
+            entries,
+            vec![
+                GoModEntry::Require("example.com/a".to_string(), "v1.0.0".to_string()),
+                GoModEntry::Require("example.com/b".to_string(), "v1.1.0".to_string()),
+            ]
         );
     }
 
