@@ -18,14 +18,37 @@ use std::path::{Path, PathBuf};
 /// # Returns
 /// The build architecture string (e.g., "amd64")
 ///
+/// # Errors
+/// Returns an error if dpkg-architecture is not available or fails.
+pub fn try_get_build_architecture() -> std::io::Result<String> {
+    let output = std::process::Command::new("dpkg-architecture")
+        .arg("-qDEB_BUILD_ARCH")
+        .output()
+        .map_err(|e| {
+            std::io::Error::new(e.kind(), format!("unable to run dpkg-architecture: {}", e))
+        })?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "dpkg-architecture failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let arch = String::from_utf8(output.stdout).map_err(std::io::Error::other)?;
+    Ok(arch.trim().to_string())
+}
+
+/// Get the current Debian build architecture.
+///
+/// Uses dpkg-architecture to determine the build architecture.
+///
+/// # Returns
+/// The build architecture string (e.g., "amd64")
+///
 /// # Panics
 /// Panics if dpkg-architecture is not available or fails to run.
 pub fn get_build_architecture() -> String {
-    std::process::Command::new("dpkg-architecture")
-        .arg("-qDEB_BUILD_ARCH")
-        .output()
-        .map(|output| String::from_utf8(output.stdout).unwrap().trim().to_string())
-        .unwrap()
+    try_get_build_architecture().expect("Failed to get build architecture")
 }
 
 /// Default build command for Debian packages.
@@ -717,11 +740,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn test_try_get_build_architecture() {
+        let arch = try_get_build_architecture().unwrap();
+        assert!(!arch.is_empty() && arch.len() < 10);
+    }
+
+    #[test]
     #[cfg(not(target_os = "linux"))]
     #[should_panic(expected = "No such file or directory")]
     fn test_get_build_architecture_panics_on_non_linux() {
-        // This test verifies that the function panics when dpkg-architecture isn't available
         let _ = get_build_architecture();
+    }
+
+    #[test]
+    #[cfg(not(target_os = "linux"))]
+    fn test_try_get_build_architecture_fails_on_non_linux() {
+        assert_eq!(
+            try_get_build_architecture().unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 
     #[test]
