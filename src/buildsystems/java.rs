@@ -90,7 +90,7 @@ impl Gradle {
                     lazy_regex::regex_is_match!(r"Task '(.*)' not found in root project '.*'\.", l)
                 }) =>
             {
-                unimplemented!("Task not found");
+                return Err(Error::Unimplemented);
             }
             other => other,
         }
@@ -311,5 +311,25 @@ impl BuildSystem for Maven {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gradle_task_not_found() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(
+            td.path().join("gradlew"),
+            "echo \"Task '$1' not found in root project 'demo'.\"\nexit 1\n",
+        )
+        .unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(td.path()).unwrap();
+        let result =
+            Gradle::from_path(td.path()).test(&session, &crate::installer::NullInstaller::new());
+        assert!(matches!(result, Err(Error::Unimplemented)), "{result:?}");
     }
 }
