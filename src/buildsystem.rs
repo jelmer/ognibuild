@@ -231,6 +231,17 @@ pub fn guaranteed_which(
     }
 }
 
+/// Something that has to run before the usual tools of a build system can build a project.
+#[derive(Debug)]
+pub struct PreparationStep {
+    /// Command to run in the directory of the project.
+    pub command: Vec<String>,
+    /// Directories that the command creates, relative to the project.
+    pub directories: Vec<PathBuf>,
+    /// What the command needs. These are also among the declared dependencies.
+    pub dependencies: Vec<Box<dyn Dependency>>,
+}
+
 /// A particular buildsystem.
 pub trait BuildSystem: std::fmt::Debug {
     /// The name of the buildsystem.
@@ -297,6 +308,16 @@ pub trait BuildSystem: std::fmt::Debug {
     /// * `Ok(())` if the tests pass
     /// * Error if the tests fail
     fn test(&self, session: &dyn Session, installer: &dyn Installer) -> Result<(), Error>;
+
+    /// Steps that are needed before the usual tools can build the project.
+    ///
+    /// Most projects don't need any.
+    ///
+    /// [`BuildSystem::build`] runs these itself; they are for callers that invoke the
+    /// tools in another way.
+    fn preparation_steps(&self) -> Result<Vec<PreparationStep>, Error> {
+        Ok(vec![])
+    }
 
     /// Build the project.
     ///
