@@ -176,8 +176,11 @@ enum GoModEntry {
     Require(String, String),
     Exclude(String, String),
     Replace(String, Option<String>, String, Option<String>),
-    Retract(String, String),
+    Retract(String),
     Toolchain(String),
+    Tool(String),
+    Godebug(String),
+    Ignore(String),
     Module(String),
 }
 
@@ -203,8 +206,11 @@ impl GoModEntry {
                 let new_version = rhs.get(1).map(|s| s.to_string());
                 GoModEntry::Replace(old, old_version, new, new_version)
             }
-            "retract" => GoModEntry::Retract(args[0].to_string(), args[1].to_string()),
+            "retract" => GoModEntry::Retract(args.join(" ").trim().to_string()),
             "toolchain" => GoModEntry::Toolchain(args[0].to_string()),
+            "tool" => GoModEntry::Tool(args[0].to_string()),
+            "godebug" => GoModEntry::Godebug(args[0].to_string()),
+            "ignore" => GoModEntry::Ignore(args[0].to_string()),
             "module" => GoModEntry::Module(args[0].to_string()),
             _ => panic!("unknown go.mod directive: {}", name),
         }
@@ -260,8 +266,12 @@ fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency:
                 // TODO(jelmer): Create conflicts?
             }
             GoModEntry::Module(_name) => {}
-            GoModEntry::Retract(_name, _version) => {}
+            GoModEntry::Retract(_versions) => {}
             GoModEntry::Toolchain(_name) => {}
+            // The module with the tool is also in a require directive.
+            GoModEntry::Tool(_package) => {}
+            GoModEntry::Godebug(_setting) => {}
+            GoModEntry::Ignore(_path) => {}
             GoModEntry::Replace(_old, _old_version, _new, _new_version) => {
                 // TODO(jelmer): do.. something?
             }
@@ -290,6 +300,27 @@ mod tests {
         assert!(probe_with_file("cmd/foo/main.go"));
         assert!(!probe_with_file("bindings/go/foo.go"));
         assert!(!probe_with_file("foo.c"));
+    }
+
+    #[test]
+    fn test_parse_go_mod_directives() {
+        let go_mod = "module example.com/foo\n\
+            retract v1.0.0 // broken\n\
+            retract [v1.1.0, v1.2.0]\n\
+            tool example.com/bar/cmd/bar\n\
+            godebug default=go1.21\n\
+            ignore ./node_modules\n";
+        assert_eq!(
+            vec![
+                GoModEntry::Module("example.com/foo".to_string()),
+                GoModEntry::Retract("v1.0.0".to_string()),
+                GoModEntry::Retract("[v1.1.0, v1.2.0]".to_string()),
+                GoModEntry::Tool("example.com/bar/cmd/bar".to_string()),
+                GoModEntry::Godebug("default=go1.21".to_string()),
+                GoModEntry::Ignore("./node_modules".to_string()),
+            ],
+            parse_go_mod(go_mod.as_bytes())
+        );
     }
 
     #[test]
