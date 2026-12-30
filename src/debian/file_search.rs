@@ -348,7 +348,7 @@ impl RemoteContentsFileSearcher {
     /// Ok(()) if successful, Error otherwise
     pub fn load_local(&mut self) -> Result<(), Error> {
         let repositories = apt_sources::Repositories::default();
-        let arch = crate::debian::build::get_build_architecture();
+        let arch = crate::debian::build::try_get_build_architecture()?;
         let lists = AptListsDir::new(PathBuf::from("/var/lib/apt/lists"));
         let fetcher = Fetcher::with_user_cache_dir()?;
         let load_url = |url: &url::Url| load_url_from(&[&lists, &fetcher], url);
@@ -372,7 +372,7 @@ impl RemoteContentsFileSearcher {
         let (repositories, _errors) = apt_sources::Repositories::load_from_directory(
             &session.external_path(Path::new("/etc/apt")),
         );
-        let arch = crate::debian::build::get_build_architecture();
+        let arch = crate::debian::build::try_get_build_architecture()?;
         let lists = AptListsDir::new(session.external_path(Path::new("/var/lib/apt/lists")));
         let fetcher = Fetcher::with_user_cache_dir()?;
         let load_url = |url: &url::Url| load_url_from(&[&lists, &fetcher], url);
