@@ -151,9 +151,11 @@ impl From<crate::fix_build::IterateBuildError<Error>> for Error {
 impl From<Error> for crate::fix_build::InterimError<Error> {
     fn from(e: Error) -> Self {
         match e {
-            Error::Error(crate::analyze::AnalyzedError::Detailed { error, retcode: _ }) => {
-                crate::fix_build::InterimError::Recognized(error)
-            }
+            // Installers can run into a problem as well, such as their own command missing.
+            Error::Error(crate::analyze::AnalyzedError::Detailed { error, retcode: _ })
+            | Error::DependencyInstallError(InstallerError::AnalyzedError(
+                crate::analyze::AnalyzedError::Detailed { error, retcode: _ },
+            )) => crate::fix_build::InterimError::Recognized(error),
             e => crate::fix_build::InterimError::Other(e),
         }
     }
@@ -1025,6 +1027,27 @@ mod tests {
     use super::*;
     use crate::installer::NullInstaller;
     use crate::session::plain::PlainSession;
+
+    #[test]
+    fn test_installer_problem_can_be_fixed() {
+        use crate::analyze::AnalyzedError;
+        use crate::fix_build::InterimError;
+        use buildlog_consultant::problems::common::MissingCommand;
+
+        let problem = MissingCommand {
+            command: "pip".to_string(),
+        };
+        let error = Error::from(InstallerError::AnalyzedError(AnalyzedError::Detailed {
+            retcode: 127,
+            error: Box::new(problem.clone()),
+        }));
+        match InterimError::from(error) {
+            InterimError::Recognized(p) => {
+                assert_eq!(p.as_any().downcast_ref::<MissingCommand>(), Some(&problem))
+            }
+            e => panic!("unexpected error: {:?}", e),
+        }
+    }
 
     #[test]
     fn test_detect_buildsystems_composer() {
