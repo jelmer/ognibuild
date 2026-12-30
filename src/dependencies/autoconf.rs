@@ -1,8 +1,6 @@
 use crate::dependency::{Dependency, DependencyFamily};
 use crate::session::Session;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "debian")]
-use std::io::BufRead;
 
 /// Dependency on an Autoconf macro.
 ///
@@ -111,8 +109,14 @@ fn m4_macro_regex(r#macro: &str) -> String {
 /// Path to the M4 file containing the macro definition, or None if not found
 fn find_local_m4_macro(r#macro: &str) -> Option<String> {
     // TODO(jelmer): Query some external service that can search all binary packages?
-    let p = regex::Regex::new(&m4_macro_regex(r#macro)).unwrap();
-    let entries = match std::fs::read_dir("/usr/share/aclocal") {
+    find_m4_macro_in(std::path::Path::new("/usr/share/aclocal"), r#macro)
+}
+
+#[cfg(feature = "debian")]
+fn find_m4_macro_in(directory: &std::path::Path, r#macro: &str) -> Option<String> {
+    // The files are not necessarily UTF-8.
+    let p = regex::bytes::Regex::new(&m4_macro_regex(r#macro)).unwrap();
+    let entries = match std::fs::read_dir(directory) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         r => r.unwrap(),
     };
@@ -121,12 +125,8 @@ fn find_local_m4_macro(r#macro: &str) -> Option<String> {
         if !entry.metadata().unwrap().is_file() {
             continue;
         }
-        let f = std::fs::File::open(entry.path()).unwrap();
-        let reader = std::io::BufReader::new(f);
-        for line in reader.lines() {
-            if p.find(line.unwrap().as_str()).is_some() {
-                return Some(entry.path().to_str().unwrap().to_string());
-            }
+        if p.is_match(&std::fs::read(entry.path()).unwrap()) {
+            return Some(entry.path().to_str().unwrap().to_string());
         }
     }
     None
@@ -212,5 +212,19 @@ mod tests {
         assert!(!regex::Regex::new(&regex)
             .unwrap()
             .is_match("PKG_CHECK_MODULES"));
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_find_m4_macro_in_not_utf8() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("gts.m4");
+        std::fs::write(&path, b"dnl St\xe9phane\nAC_DEFUN([AM_PATH_GTS],\n").unwrap();
+
+        assert_eq!(
+            find_m4_macro_in(td.path(), "AM_PATH_GTS"),
+            Some(path.to_str().unwrap().to_string())
+        );
+        assert_eq!(find_m4_macro_in(td.path(), "NO_SUCH_MACRO"), None);
     }
 }
