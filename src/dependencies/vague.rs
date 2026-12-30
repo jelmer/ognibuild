@@ -77,8 +77,9 @@ impl VagueDependency {
                     self.minimum_version.clone().as_deref(),
                 )) as Box<dyn Dependency>);
             }
+            // The name comes from a build log, and may be e.g. "svn/subversion".
             #[cfg(feature = "debian")]
-            {
+            if is_debian_package_name(&lcname) {
                 ret.push(Box::new(
                     if let Some(minimum_version) = &self.minimum_version {
                         DebianDependency::new_with_min_version(
@@ -127,6 +128,14 @@ impl Dependency for VagueDependency {
 }
 
 inventory::submit! { DependencyFamily::new::<VagueDependency>("vague") }
+
+#[cfg(feature = "debian")]
+fn is_debian_package_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
 
 #[cfg(feature = "debian")]
 fn known_vague_dep_to_debian(name: &str) -> Option<&str> {
@@ -361,6 +370,21 @@ mod tests {
         );
         assert_eq!(existing("PNG", None), vec!["libpng-dev"]);
         assert_eq!(existing("libcaosdb", None), Vec::<String>::new());
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_vague_dependency_expand_debian() {
+        let debian = |name| {
+            VagueDependency::simple(name)
+                .expand()
+                .iter()
+                .filter_map(|d| d.as_any().downcast_ref::<DebianDependency>())
+                .map(|d| d.relation_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(debian("zlib"), vec!["zlib", "libzlib-dev"]);
+        assert_eq!(debian("svn/subversion"), Vec::<String>::new());
     }
 
     #[cfg(feature = "debian")]
