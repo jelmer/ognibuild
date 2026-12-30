@@ -26,6 +26,33 @@ pub fn r_version_to_debian(version: &RVersion) -> debversion::Version {
     }
 }
 
+/// Write an R package version with the separators of the version of a Debian package.
+///
+/// `-` and `.` are the same for R, but not for Debian: 7.3-66 is older than 7.3.60.
+#[cfg(feature = "debian")]
+fn r_version_to_debian_like(
+    version: &RVersion,
+    packaged: &debversion::Version,
+) -> debversion::Version {
+    let mut separators = packaged
+        .upstream_version
+        .chars()
+        .filter(|c| matches!(c, '.' | '-'));
+    let mut components = version.components.iter();
+    let mut upstream_version: String = components.next().map(u32::to_string).unwrap_or_default();
+    for component in components {
+        upstream_version.push(separators.next().unwrap_or('.'));
+        upstream_version.push_str(&component.to_string());
+    }
+    // Debian takes what follows the last - as the revision, so add one.
+    let debian_revision = upstream_version.contains('-').then(|| "0".to_string());
+    debversion::Version {
+        epoch: packaged.epoch,
+        upstream_version,
+        debian_revision,
+    }
+}
+
 /// Convert a Debian version back to an R package version.
 ///
 /// This is the inverse of [`r_version_to_debian`]. The upstream version is used
@@ -184,10 +211,7 @@ impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
         }
 
         let version = match self.0.version.as_ref() {
-            Some((constraint, version)) => Some((
-                r_constraint_to_debian(constraint)?,
-                r_version_to_debian(version),
-            )),
+            Some((constraint, version)) => Some((r_constraint_to_debian(constraint)?, version)),
             None => None,
         };
 
@@ -196,10 +220,14 @@ impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
                 .into_iter()
                 .map(|name| match &version {
                     Some((constraint, version)) => {
+                        let version = match apt.package_version(&name).unwrap() {
+                            Some(packaged) => r_version_to_debian_like(version, &packaged),
+                            None => r_version_to_debian(version),
+                        };
                         super::debian::DebianDependency::new_with_version(
                             &name,
                             constraint.clone(),
-                            version,
+                            &version,
                         )
                     }
                     None => super::debian::DebianDependency::new(&name),
@@ -313,7 +341,10 @@ pub fn cran(session: &dyn Session) -> RResolver<'_> {
 
 impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::MissingRPackage {
     fn to_dependency(&self) -> Option<Box<dyn Dependency>> {
-        Some(Box::new(RPackageDependency::simple(&self.package)))
+        Some(Box::new(RPackageDependency::new(
+            &self.package,
+            self.minimum_version.as_deref(),
+        )))
     }
 }
 
@@ -398,6 +429,21 @@ mod tests {
     }
 
     #[test]
+    fn test_missing_r_package_minimum_version_to_dependency() {
+        use crate::buildlog::ToDependency;
+        let problem = buildlog_consultant::problems::common::MissingRPackage {
+            package: "rjags".to_string(),
+            minimum_version: Some("5.5".to_string()),
+        };
+        let dependency = problem.to_dependency().unwrap();
+        let dependency = dependency
+            .as_any()
+            .downcast_ref::<RPackageDependency>()
+            .unwrap();
+        assert_eq!("rjags (>= 5.5)", dependency.0.to_string());
+    }
+
+    #[test]
     fn test_missing_r_package_to_dependency() {
         let problem = buildlog_consultant::problems::common::MissingRPackage {
             package: "dplyr".to_string(),
@@ -462,6 +508,41 @@ mod tests {
             let r_version: RVersion = r.parse().unwrap();
             let debian = r_version_to_debian(&r_version);
             assert_eq!(debian.to_string(), deb);
+        }
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_r_version_to_debian_like() {
+        for (r, packaged, expected) in [
+            ("7.3.60", "7.3-66-1", "7.3-60-0"),
+            ("7.3-60", "7.3-66-1", "7.3-60-0"),
+            ("1.1-0", "1.1.7-1", "1.1.0"),
+            ("3.0.1.2", "3.1-2+dfsg-1", "3.0-1.2-0"),
+            ("5.5", "1:5-4-1", "1:5-5-0"),
+            ("1.8", "2:1.8-12-1", "2:1.8"),
+        ] {
+            let debian = r_version_to_debian_like(&r.parse().unwrap(), &packaged.parse().unwrap());
+            assert_eq!(expected, debian.to_string());
+        }
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_r_version_to_debian_like_order() {
+        for (r, packaged, satisfied) in [
+            ("5.5", "1:5-4-1", false),
+            ("5.5", "1:5-5-1", true),
+            ("5.5", "1:5-6-1~fresh1", true),
+            ("7.3-66", "7.3-65-1", false),
+        ] {
+            let packaged: debversion::Version = packaged.parse().unwrap();
+            let minimum: debversion::Version =
+                r_version_to_debian_like(&r.parse().unwrap(), &packaged)
+                    .to_string()
+                    .parse()
+                    .unwrap();
+            assert_eq!(satisfied, packaged >= minimum, "{packaged} >= {minimum}");
         }
     }
 
