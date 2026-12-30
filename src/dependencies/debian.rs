@@ -169,7 +169,12 @@ impl DebianDependency {
 ///
 /// Returns `None` if the package is not installed.
 fn get_package_version(session: &dyn Session, package: &str) -> Option<debversion::Version> {
-    let argv = vec!["dpkg-query", "-W", "-f=${Version}\n", package];
+    let argv = vec![
+        "dpkg-query",
+        "-W",
+        "-f=${db:Status-Status} ${Version}\n",
+        package,
+    ];
     let output = session
         .command(argv)
         .stdout(std::process::Stdio::piped())
@@ -177,16 +182,21 @@ fn get_package_version(session: &dyn Session, package: &str) -> Option<debversio
         .output()
         .unwrap();
     match output.status.code() {
-        Some(0) => {
-            let output = String::from_utf8(output.stdout).unwrap();
-            if output.trim().is_empty() {
-                return None;
-            }
-            Some(output.trim().parse().unwrap())
-        }
+        Some(0) => parse_installed_version(&String::from_utf8(output.stdout).unwrap()),
         Some(1) => None,
         _ => panic!("Failed to run dpkg-query"),
     }
+}
+
+/// Find the version of an installed package in `dpkg-query` output.
+///
+/// There is a line with the status and version for each architecture. The
+/// versions of installed ones are the same, since dpkg requires that.
+fn parse_installed_version(output: &str) -> Option<debversion::Version> {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("installed "))
+        .map(|version| version.parse().unwrap())
 }
 
 impl Dependency for DebianDependency {
@@ -453,6 +463,22 @@ pub enum DebianDependencyCategory {
 mod tests {
     use super::*;
     use maplit::hashset;
+
+    #[test]
+    fn test_parse_installed_version() {
+        let version = Some("1.0-1".parse().unwrap());
+        assert_eq!(parse_installed_version("installed 1.0-1\n"), version);
+        assert_eq!(
+            parse_installed_version("installed 1.0-1\ninstalled 1.0-1\n"),
+            version
+        );
+        assert_eq!(
+            parse_installed_version("config-files 0.9-1\ninstalled 1.0-1\n"),
+            version
+        );
+        assert_eq!(parse_installed_version("config-files 1.0-1\n"), None);
+        assert_eq!(parse_installed_version("not-installed \n"), None);
+    }
 
     #[test]
     fn test_valid_debian_package_name() {
