@@ -30,6 +30,7 @@ pub mod fixers;
 pub mod installer;
 /// Logging utilities.
 pub mod logs;
+mod mkdocs;
 /// Output formatting and handling.
 pub mod output;
 /// Session handling for build environments.

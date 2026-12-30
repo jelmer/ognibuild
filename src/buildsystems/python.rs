@@ -4,7 +4,7 @@
 //! Python packages using various build systems such as setuptools, poetry, and pip.
 
 use crate::analyze::{run_detecting_problems, AnalyzedError};
-use crate::buildsystem::{BuildSystem, DependencyCategory, Error, InstallTarget};
+use crate::buildsystem::{BuildSystem, DependencyCategory, Error, InstallTarget, PreparationStep};
 use crate::dependencies::python::{PythonDependency, PythonPackageDependency};
 use crate::dependency::Dependency;
 use crate::dist_catcher::DistCatcher;
@@ -80,6 +80,28 @@ fn pyproject_declares_project(table: &toml::Table) -> bool {
         .get("tool")
         .and_then(|tool| tool.as_table())
         .is_some_and(|tool| tool.contains_key("poetry") || tool.contains_key("flit"))
+}
+
+/// Files and directories that hatchling requires to exist when building a wheel.
+fn hatch_forced_includes(pyproject: &toml::Table) -> Vec<&Path> {
+    let Some(build) = pyproject
+        .get("tool")
+        .and_then(|tool| tool.get("hatch"))
+        .and_then(|hatch| hatch.get("build"))
+    else {
+        return vec![];
+    };
+    let wheel = build
+        .get("targets")
+        .and_then(|targets| targets.get("wheel"));
+    // The setting for the wheel replaces the global one.
+    let includes = wheel
+        .and_then(|wheel| wheel.get("force-include"))
+        .or_else(|| build.get("force-include"));
+    includes
+        .and_then(|includes| includes.as_table())
+        .map(|includes| includes.keys().map(Path::new).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -724,12 +746,47 @@ impl BuildSystem for SetupPy {
         Err(Error::Unimplemented)
     }
 
+    fn preparation_steps(&self) -> Result<Vec<PreparationStep>, Error> {
+        // Some projects have rendered documentation in their wheels, but not in their
+        // repository.
+        let path = self.path.join("pyproject.toml");
+        let pyproject = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(Error::IoError(e)),
+        };
+        let pyproject: toml::Table = pyproject
+            .parse()
+            .map_err(|e| Error::Other(format!("Unable to parse pyproject.toml: {}", e)))?;
+        let mut missing = hatch_forced_includes(&pyproject);
+        missing.retain(|path| !self.path.join(path).exists());
+        if missing.is_empty() {
+            return Ok(vec![]);
+        }
+        let site = crate::mkdocs::find_site(&self.path)?;
+        Ok(site
+            .filter(|site| missing.iter().any(|p| p.starts_with(&site.directory)))
+            .map(|site| site.step)
+            .into_iter()
+            .collect())
+    }
+
     fn build(&self, session: &dyn Session, installer: &dyn Installer) -> Result<(), Error> {
         if self.has_setup_py {
             self.run_setup(session, installer, vec!["build"])
         } else {
             // A PEP 517 build, with the build requirements installed by us.
             self.install_setup_requires(session, installer)?;
+            for step in self.preparation_steps()? {
+                for dependency in &step.dependencies {
+                    if !dependency.present(session) {
+                        installer.install(dependency.as_ref(), InstallationScope::Global)?;
+                    }
+                }
+                session
+                    .command(step.command.iter().map(String::as_str).collect())
+                    .run_detecting_problems()?;
+            }
             let interpreter = self.determine_interpreter();
             session
                 .command(vec![
@@ -977,6 +1034,12 @@ impl BuildSystem for SetupPy {
                     DependencyCategory::Universal,
                     Box::new(PythonDependency::from(requires_python)),
                 ));
+            }
+        }
+
+        for step in self.preparation_steps()? {
+            for dependency in step.dependencies {
+                ret.push((DependencyCategory::Build, dependency));
             }
         }
 
@@ -1265,6 +1328,55 @@ all-tests = [{include-group = "tests"}]
             .map(|bs| bs.name().to_string())
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["meson"]);
+    }
+
+    #[test]
+    fn test_preparation_steps() {
+        pyo3::Python::initialize();
+
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+        fs::write(
+            path.join("pyproject.toml"),
+            r#"[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "demo"
+version = "1.0"
+
+[tool.hatch.build.targets.wheel.force-include]
+"demo/data" = "demo/data"
+"demo/static/docs" = "demo/docs"
+"#,
+        )
+        .unwrap();
+        fs::create_dir_all(path.join("demo/data")).unwrap();
+        let commands = || {
+            let steps = SetupPy::new(path).preparation_steps().unwrap();
+            steps.into_iter().map(|s| s.command).collect::<Vec<_>>()
+        };
+        assert_eq!(commands(), Vec::<Vec<String>>::new());
+
+        fs::write(path.join("mkdocs.yml"), "site_name: Demo\n").unwrap();
+        assert_eq!(commands(), Vec::<Vec<String>>::new());
+
+        fs::write(path.join("mkdocs.yml"), "site_dir: demo/static/docs\n").unwrap();
+        assert_eq!(commands(), vec![vec!["mkdocs", "build"]]);
+
+        let session = crate::session::plain::PlainSession::new();
+        let dependencies = SetupPy::new(path)
+            .get_declared_dependencies(&session, None)
+            .unwrap();
+        let mkdocs = format!("{:?}", PythonPackageDependency::simple("mkdocs"));
+        assert!(dependencies.iter().any(|(category, dependency)| {
+            *category == DependencyCategory::Build && format!("{:?}", dependency) == mkdocs
+        }));
+
+        // Released tarballs can have the rendered version.
+        fs::create_dir_all(path.join("demo/static/docs")).unwrap();
+        assert_eq!(commands(), Vec::<Vec<String>>::new());
     }
 
     #[test]
