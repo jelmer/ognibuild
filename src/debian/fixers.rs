@@ -277,6 +277,10 @@ impl<'a, 'b, 'c> DebianBuildFixer for PackageDependencyFixer<'a, 'b, 'c> {
         let deb_dep = if let Some(deb_dep) = deb_dep {
             deb_dep
         } else {
+            log::warn!(
+                "Unable to fix {:?}, as no Debian package is known to provide it",
+                problem
+            );
             return Ok(false);
         };
 
