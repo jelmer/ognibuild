@@ -82,6 +82,95 @@ fn pyproject_declares_project(table: &toml::Table) -> bool {
         .is_some_and(|tool| tool.contains_key("poetry") || tool.contains_key("flit"))
 }
 
+/// Documentation that ends up in the wheel, but has to be rendered first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WheelDocumentation {
+    /// Command that renders the documentation.
+    pub command: Vec<&'static str>,
+    /// Directories that the command creates, relative to the project.
+    pub directories: Vec<PathBuf>,
+    /// Python packages that the command needs.
+    pub requirements: Vec<&'static str>,
+}
+
+/// Files and directories that hatchling requires to exist when building a wheel.
+fn hatch_forced_includes(pyproject: &toml::Table) -> Vec<&Path> {
+    let Some(build) = pyproject
+        .get("tool")
+        .and_then(|tool| tool.get("hatch"))
+        .and_then(|hatch| hatch.get("build"))
+    else {
+        return vec![];
+    };
+    let wheel = build
+        .get("targets")
+        .and_then(|targets| targets.get("wheel"));
+    // The setting for the wheel replaces the global one.
+    let includes = wheel
+        .and_then(|wheel| wheel.get("force-include"))
+        .or_else(|| build.get("force-include"));
+    includes
+        .and_then(|includes| includes.as_table())
+        .map(|includes| includes.keys().map(Path::new).collect())
+        .unwrap_or_default()
+}
+
+/// The documentation site that is configured in a mkdocs.yml: the directory that it is
+/// rendered to, and how to do that.
+fn mkdocs_documentation(text: &str) -> Result<WheelDocumentation, serde_yaml::Error> {
+    let config: serde_yaml::Value = serde_yaml::from_str(text)?;
+    let site_dir = config.get("site_dir").and_then(|value| value.as_str());
+    let site_dir = PathBuf::from(site_dir.unwrap_or("site"));
+    // Zensical reads the configuration of MkDocs, but has its own names for extensions.
+    let is_zensical = text.contains("python/name:zensical.");
+    let (command, directories, mut requirements) = if is_zensical {
+        (
+            vec!["zensical", "build", "--clean"],
+            vec![site_dir, PathBuf::from(".cache")],
+            vec!["zensical"],
+        )
+    } else {
+        (vec!["mkdocs", "build"], vec![site_dir], vec!["mkdocs"])
+    };
+    let theme = config.get("theme");
+    let theme = theme.and_then(|theme| theme.get("name").unwrap_or(theme).as_str());
+    if theme == Some("material") && !is_zensical {
+        requirements.push("mkdocs-material");
+    }
+    // Plugins and extensions are either strings or mappings with their options.
+    let names = |key: &str| -> Vec<String> {
+        let entries = config.get(key).and_then(|value| value.as_sequence());
+        let entries = entries.into_iter().flatten();
+        entries
+            .filter_map(|entry| match entry {
+                serde_yaml::Value::Mapping(options) => options.keys().next()?.as_str(),
+                entry => entry.as_str(),
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    for plugin in names("plugins") {
+        match plugin.as_str() {
+            // These come with the programs themselves.
+            "search" | "material/search" => {}
+            "mkdocstrings" => requirements.extend(["mkdocstrings", "mkdocstrings-python"]),
+            // TODO: Find out which packages have the other plugins.
+            _ => log::warn!("Unknown package for MkDocs plugin {}", plugin),
+        }
+    }
+    if names("markdown_extensions")
+        .iter()
+        .any(|name| name.starts_with("pymdownx."))
+    {
+        requirements.push("pymdown-extensions");
+    }
+    Ok(WheelDocumentation {
+        command,
+        directories,
+        requirements,
+    })
+}
+
 #[derive(Debug)]
 /// A wrapper around a Python setup.cfg configuration file.
 ///
@@ -486,6 +575,38 @@ impl SetupPy {
         None
     }
 
+    /// Find documentation that has to be rendered before the wheel can be built.
+    ///
+    /// Some projects include it in their wheels, but not in their repository.
+    pub fn wheel_documentation(&self) -> Result<Option<WheelDocumentation>, Error> {
+        let read = |name: &str| match std::fs::read_to_string(self.path.join(name)) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::IoError(e)),
+        };
+        let Some(pyproject) = read("pyproject.toml")? else {
+            return Ok(None);
+        };
+        let pyproject: toml::Table = pyproject
+            .parse()
+            .map_err(|e| Error::Other(format!("Unable to parse pyproject.toml: {}", e)))?;
+        let mut missing = hatch_forced_includes(&pyproject);
+        missing.retain(|path| !self.path.join(path).exists());
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        // TODO: Support zensical.toml.
+        let Some(mkdocs) = read("mkdocs.yml")? else {
+            return Ok(None);
+        };
+        let documentation = mkdocs_documentation(&mkdocs)
+            .map_err(|e| Error::Other(format!("Unable to parse mkdocs.yml: {}", e)))?;
+        let is_included = missing
+            .iter()
+            .any(|path| path.starts_with(&documentation.directories[0]));
+        Ok(is_included.then_some(documentation))
+    }
+
     fn extract_setup_direct(&self) -> Result<Distribution, Error> {
         let p = self
             .path
@@ -730,6 +851,17 @@ impl BuildSystem for SetupPy {
         } else {
             // A PEP 517 build, with the build requirements installed by us.
             self.install_setup_requires(session, installer)?;
+            if let Some(documentation) = self.wheel_documentation()? {
+                for requirement in documentation.requirements {
+                    let requirement = PythonPackageDependency::simple(requirement);
+                    if !requirement.present(session) {
+                        installer.install(&requirement, InstallationScope::Global)?;
+                    }
+                }
+                session
+                    .command(documentation.command)
+                    .run_detecting_problems()?;
+            }
             let interpreter = self.determine_interpreter();
             session
                 .command(vec![
@@ -976,6 +1108,15 @@ impl BuildSystem for SetupPy {
                 ret.push((
                     DependencyCategory::Universal,
                     Box::new(PythonDependency::from(requires_python)),
+                ));
+            }
+        }
+
+        if let Some(documentation) = self.wheel_documentation()? {
+            for requirement in documentation.requirements {
+                ret.push((
+                    DependencyCategory::Build,
+                    Box::new(PythonPackageDependency::simple(requirement)),
                 ));
             }
         }
@@ -1265,6 +1406,98 @@ all-tests = [{include-group = "tests"}]
             .map(|bs| bs.name().to_string())
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["meson"]);
+    }
+
+    #[test]
+    fn test_wheel_documentation() {
+        pyo3::Python::initialize();
+
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+        fs::write(
+            path.join("pyproject.toml"),
+            r#"[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "demo"
+version = "1.0"
+
+[tool.hatch.build.targets.wheel.force-include]
+"demo/data" = "demo/data"
+"demo/static/docs" = "demo/docs"
+"#,
+        )
+        .unwrap();
+        fs::create_dir_all(path.join("demo/data")).unwrap();
+        let documentation = || SetupPy::new(path).wheel_documentation().unwrap();
+        assert_eq!(documentation(), None);
+
+        fs::write(path.join("mkdocs.yml"), "site_name: Demo\n").unwrap();
+        assert_eq!(documentation(), None);
+
+        fs::write(
+            path.join("mkdocs.yml"),
+            r#"site_dir: demo/static/docs
+theme:
+  name: material
+plugins:
+  - search:
+      lang: en
+  - mkdocstrings
+extra:
+  build_public: !ENV BUILD_PUBLIC
+markdown_extensions:
+  - admonition
+  - pymdownx.emoji:
+      emoji_index: !!python/name:zensical.extensions.emoji.twemoji
+"#,
+        )
+        .unwrap();
+        let expected = WheelDocumentation {
+            command: vec!["zensical", "build", "--clean"],
+            directories: vec!["demo/static/docs".into(), ".cache".into()],
+            requirements: vec![
+                "zensical",
+                "mkdocstrings",
+                "mkdocstrings-python",
+                "pymdown-extensions",
+            ],
+        };
+        assert_eq!(documentation(), Some(expected.clone()));
+
+        let session = crate::session::plain::PlainSession::new();
+        let dependencies = SetupPy::new(path)
+            .get_declared_dependencies(&session, None)
+            .unwrap();
+        let dependencies: Vec<String> = dependencies
+            .iter()
+            .filter(|(category, _)| *category == DependencyCategory::Build)
+            .map(|(_, dependency)| format!("{:?}", dependency))
+            .collect();
+        for requirement in expected.requirements {
+            let expected = format!("{:?}", PythonPackageDependency::simple(requirement));
+            assert!(dependencies.contains(&expected));
+        }
+
+        // Released tarballs can have the rendered version.
+        fs::create_dir_all(path.join("demo/static/docs")).unwrap();
+        assert_eq!(documentation(), None);
+    }
+
+    #[test]
+    fn test_mkdocs_documentation() {
+        let expected = WheelDocumentation {
+            command: vec!["mkdocs", "build"],
+            directories: vec!["site".into()],
+            requirements: vec!["mkdocs", "mkdocs-material"],
+        };
+        assert_eq!(
+            mkdocs_documentation("site_name: Demo\ntheme: material\n").unwrap(),
+            expected
+        );
+        assert!(mkdocs_documentation("site_name: [").is_err());
     }
 
     #[test]
