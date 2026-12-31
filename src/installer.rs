@@ -284,8 +284,9 @@ pub fn installer_by_name<'a>(
         "apt" => Some(
             Box::new(crate::debian::apt::AptInstaller::from_session(session)) as Box<dyn Installer>,
         ),
+        // Tests of everything that a module needs can take very long.
         "cpan" => Some(
-            Box::new(crate::dependencies::perl::CPAN::new(session, false)) as Box<dyn Installer>,
+            Box::new(crate::dependencies::perl::CPAN::new(session, true)) as Box<dyn Installer>,
         ),
         "ctan" => Some(Box::new(crate::dependencies::latex::ctan(session)) as Box<dyn Installer>),
         "pypi" => Some(
@@ -339,6 +340,7 @@ pub fn native_installers<'a>(
 ) -> Vec<Box<dyn Installer + 'a>> {
     // TODO: Use more dynamic way to load installers
     [
+        "cpan",
         "ctan",
         "pypi",
         "npm",
