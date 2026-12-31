@@ -1039,4 +1039,33 @@ mod tests {
         assert!(names.contains(&"dotnet"));
         assert_eq!(names.len(), 22);
     }
+
+    #[test]
+    fn test_dist_unsupported() {
+        for (file, contents) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"foo\"\nversion = \"0.1.0\"\n",
+            ),
+            ("metadata.json", "{}"),
+            ("foo.gemspec", ""),
+        ] {
+            let td = tempfile::tempdir().unwrap();
+            std::fs::write(td.path().join(file), contents).unwrap();
+            let target = tempfile::tempdir().unwrap();
+            let mut session = crate::session::plain::PlainSession::new();
+            session.chdir(td.path()).unwrap();
+            let buildsystem = detect_buildsystems(td.path()).remove(0);
+            let result = buildsystem.dist(
+                &session,
+                &crate::installer::NullInstaller,
+                target.path(),
+                true,
+            );
+            assert!(
+                matches!(result, Err(Error::Unimplemented)),
+                "{file}: {result:?}"
+            );
+        }
+    }
 }

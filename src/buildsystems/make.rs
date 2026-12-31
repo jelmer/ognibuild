@@ -4,6 +4,7 @@ use crate::dependency::Dependency;
 use crate::installer::Installer;
 use crate::session::Session;
 use crate::shebang::shebang_binary;
+use buildlog_consultant::problems::common::MissingMakeTarget;
 use std::path::{Path, PathBuf};
 
 /// Make variable assignments that disable autotools regeneration.
@@ -296,7 +297,7 @@ impl Make {
     }
 }
 
-impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::MissingMakeTarget {
+impl crate::buildlog::ToDependency for MissingMakeTarget {
     fn to_dependency(&self) -> Option<Box<dyn crate::dependency::Dependency>> {
         if let Some(_local_path) = self.target.strip_prefix("/<<PKGBUILDDIR>>/") {
             // Local file or target
@@ -327,14 +328,22 @@ impl BuildSystem for Make {
         let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")));
 
         match self.run_make(session, vec!["dist"], None) {
+            Err(AnalyzedError::Detailed { error, .. })
+                if error
+                    .as_any()
+                    .downcast_ref::<MissingMakeTarget>()
+                    .is_some_and(|e| e.target == "dist" && e.required_by.is_none()) =>
+            {
+                return Err(Error::Unimplemented);
+            }
             Err(AnalyzedError::Unidentified { lines, .. }) if lines.contains(&"make: *** No rule to make target 'dist'.  Stop.".to_string()) => {
-                unimplemented!();
+                return Err(Error::Unimplemented);
             }
             Err(AnalyzedError::Unidentified { lines, .. }) if lines.contains(&"make[1]: *** No rule to make target 'dist'.  Stop.".to_string()) => {
-                unimplemented!();
+                return Err(Error::Unimplemented);
             }
             Err(AnalyzedError::Unidentified { lines, .. }) if lines.contains(&"ninja: error: unknown target 'dist', did you mean 'dino'?".to_string()) => {
-                unimplemented!();
+                return Err(Error::Unimplemented);
             }
             Err(AnalyzedError::Unidentified { lines, .. }) if lines.contains(&"Please try running 'make manifest' and then run 'make dist' again.".to_string()) => {
                 session.command(vec!["make", "manifest"]).run_detecting_problems()?;
@@ -850,6 +859,23 @@ check:
             false,
         );
         assert!(matches!(result, Err(Error::Unimplemented)));
+    }
+
+    #[test]
+    fn test_dist_without_dist_target() {
+        let mut session = crate::session::plain::PlainSession::new();
+        let td = tempfile::tempdir().unwrap();
+        session.chdir(td.path()).unwrap();
+        for directory in ["dist", "build"] {
+            std::fs::create_dir(td.path().join(directory)).unwrap();
+        }
+        for makefile in ["Makefile", "build/Makefile"] {
+            std::fs::write(td.path().join(makefile), "all:\n").unwrap();
+        }
+        let make = Make::probe(td.path()).expect("make");
+
+        let result = make.dist(&session, &crate::installer::NullInstaller, td.path(), true);
+        assert!(matches!(result, Err(Error::Unimplemented)), "{result:?}");
     }
 
     /// An autotools tree (configure.ac, no Makefile) is detected as Autoconf.

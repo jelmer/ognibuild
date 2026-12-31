@@ -331,7 +331,7 @@ impl BuildSystem for Meson {
                     &"ninja: error: unknown target 'dist', did you mean 'dino'?".to_string(),
                 ) =>
             {
-                unimplemented!();
+                return Err(Error::Unimplemented);
             }
             Err(e) => return Err(e.into()),
         }

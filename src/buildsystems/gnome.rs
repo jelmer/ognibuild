@@ -77,7 +77,8 @@ impl BuildSystem for GnomeShellExtension {
         _target_directory: &std::path::Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
-        todo!("Package the extension with gnome-extensions pack")
+        // TODO: Run "gnome-extensions pack"
+        Err(Error::Unimplemented)
     }
 
     fn test(

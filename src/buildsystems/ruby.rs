@@ -99,22 +99,13 @@ impl BuildSystem for Gem {
         target_directory: &std::path::Path,
         quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
-        let mut gemfiles = Vec::new();
-        let mut has_gemspec = false;
-        for path in std::fs::read_dir(&self.path)?
+        let mut gemfiles: Vec<PathBuf> = std::fs::read_dir(&self.path)?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-        {
-            match path.extension().and_then(|extension| extension.to_str()) {
-                Some("gem") => gemfiles.push(path),
-                Some("gemspec") => has_gemspec = true,
-                _ => {}
-            }
-        }
+            .filter(|path| path.extension().is_some_and(|extension| extension == "gem"))
+            .collect();
         if gemfiles.is_empty() {
-            if has_gemspec {
-                todo!("Build a .gem from the gemspec before creating the distribution tarball");
-            }
+            // TODO: Build a .gem from the gemspec, if there is one
             return Err(Error::Unimplemented);
         }
         if gemfiles.len() > 1 {
