@@ -276,6 +276,10 @@ import sys
 script_name = "%(script_name)s"
 os.chdir(os.path.dirname(script_name))
 
+# The version is not part of the output, and setuptools_scm can't find it in e.g.
+# an export of a repository.
+os.environ.setdefault("SETUPTOOLS_SCM_PRETEND_VERSION", "0")
+
 g = {"__file__": os.path.basename(script_name), "__name__": "__main__"}
 try:
     core._setup_stop_after = "init"
@@ -1353,6 +1357,32 @@ setup(
         let distribution = setup_py.extract_setup_direct().unwrap();
         assert_eq!(distribution.name, Some("test".to_string()));
         assert_eq!(distribution.ext_modules, Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_extract_setup_in_session_setuptools_scm() {
+        let has_setuptools_scm = std::process::Command::new("python3")
+            .args(["-c", "import setuptools, setuptools_scm"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if !has_setuptools_scm {
+            return;
+        }
+
+        let temp_dir = tempdir().unwrap();
+        fs::write(
+            temp_dir.path().join("setup.py"),
+            "from setuptools import setup\n\
+             setup(name='foo', use_scm_version=True, install_requires=['requests'])\n",
+        )
+        .unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(temp_dir.path()).unwrap();
+
+        let distribution = SetupPy::new(temp_dir.path())
+            .extract_setup_in_session(&session, None)
+            .unwrap();
+        assert_eq!(distribution.install_requires, vec!["requests".to_string()]);
     }
 
     #[test]
