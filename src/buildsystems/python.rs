@@ -1267,7 +1267,9 @@ all-tests = [{include-group = "tests"}]
         assert_eq!(names, vec!["meson"]);
     }
 
+    // Importing setuptools from several threads at once can deadlock.
     #[test]
+    #[serial_test::serial(cwd)]
     fn test_pep517_build_and_clean() {
         if !setuptools_available() || !Python::attach(|py| py.import("build").is_ok()) {
             return;

@@ -8,6 +8,22 @@ pub struct Golang {
     path: PathBuf,
 }
 
+/// Whether there are Go files directly in a directory.
+fn has_go_files(directory: &Path) -> bool {
+    let entries = match directory.read_dir() {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            log::debug!("Permission denied reading {:?}", directory);
+            return false;
+        }
+        Err(e) => panic!("Error reading {:?}: {:?}", directory, e),
+    };
+    entries.map(|entry| entry.unwrap()).any(|entry| {
+        entry.file_type().unwrap().is_file()
+            && entry.path().extension() == Some(std::ffi::OsStr::new("go"))
+    })
+}
+
 impl Golang {
     /// Create a new Golang build system instance.
     ///
@@ -24,7 +40,8 @@ impl Golang {
 
     /// Probe a directory to check if it contains a Go project.
     ///
-    /// Checks for go.mod, go.sum, or .go files in subdirectories.
+    /// Checks for go.mod, go.sum, or .go files in the directory itself, in its
+    /// subdirectories or in those of cmd/.
     ///
     /// # Arguments
     /// * `path` - Path to check for Go project files
@@ -38,29 +55,20 @@ impl Golang {
         if path.join("go.sum").exists() {
             return Some(Box::new(Self::new(path)));
         }
-        for entry in path.read_dir().unwrap() {
-            let entry = entry.unwrap();
-            if !entry.file_type().unwrap().is_dir() {
-                continue;
-            }
-            match entry.path().read_dir() {
-                Ok(d) => {
-                    for subentry in d {
-                        let subentry = subentry.unwrap();
-                        if subentry.file_type().unwrap().is_file()
-                            && subentry.path().extension() == Some(std::ffi::OsStr::new("go"))
-                        {
-                            return Some(Box::new(Self::new(path)));
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    // Ignore permission denied errors.
-                    log::debug!("Permission denied reading {:?}", entry.path());
-                }
-                Err(e) => {
-                    panic!("Error reading {:?}: {:?}", entry.path(), e);
-                }
+        // Projects from before modules only have Go files.
+        if has_go_files(path) {
+            return Some(Box::new(Self::new(path)));
+        }
+        let commands = path.join("cmd");
+        let subdirectories = [path, commands.as_path()]
+            .into_iter()
+            .filter(|directory| directory.is_dir())
+            .flat_map(|directory| directory.read_dir().unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_dir());
+        for subdirectory in subdirectories {
+            if has_go_files(&subdirectory.path()) {
+                return Some(Box::new(Self::new(path)));
             }
         }
         None
@@ -168,8 +176,11 @@ enum GoModEntry {
     Require(String, String),
     Exclude(String, String),
     Replace(String, Option<String>, String, Option<String>),
-    Retract(String, String),
+    Retract(String),
     Toolchain(String),
+    Tool(String),
+    Godebug(String),
+    Ignore(String),
     Module(String),
 }
 
@@ -195,8 +206,11 @@ impl GoModEntry {
                 let new_version = rhs.get(1).map(|s| s.to_string());
                 GoModEntry::Replace(old, old_version, new, new_version)
             }
-            "retract" => GoModEntry::Retract(args[0].to_string(), args[1].to_string()),
+            "retract" => GoModEntry::Retract(args.join(" ").trim().to_string()),
             "toolchain" => GoModEntry::Toolchain(args[0].to_string()),
+            "tool" => GoModEntry::Tool(args[0].to_string()),
+            "godebug" => GoModEntry::Godebug(args[0].to_string()),
+            "ignore" => GoModEntry::Ignore(args[0].to_string()),
             "module" => GoModEntry::Module(args[0].to_string()),
             _ => panic!("unknown go.mod directive: {}", name),
         }
@@ -252,8 +266,12 @@ fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency:
                 // TODO(jelmer): Create conflicts?
             }
             GoModEntry::Module(_name) => {}
-            GoModEntry::Retract(_name, _version) => {}
+            GoModEntry::Retract(_versions) => {}
             GoModEntry::Toolchain(_name) => {}
+            // The module with the tool is also in a require directive.
+            GoModEntry::Tool(_package) => {}
+            GoModEntry::Godebug(_setting) => {}
+            GoModEntry::Ignore(_path) => {}
             GoModEntry::Replace(_old, _old_version, _new, _new_version) => {
                 // TODO(jelmer): do.. something?
             }
@@ -265,6 +283,45 @@ fn go_mod_dependencies<R: std::io::Read>(r: R) -> Vec<Box<dyn crate::dependency:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_with_file(name: &str) -> bool {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+        Golang::probe(td.path()).is_some()
+    }
+
+    #[test]
+    fn test_probe() {
+        assert!(probe_with_file("go.mod"));
+        assert!(probe_with_file("foo.go"));
+        assert!(probe_with_file("foo/foo.go"));
+        assert!(probe_with_file("cmd/foo/main.go"));
+        assert!(!probe_with_file("bindings/go/foo.go"));
+        assert!(!probe_with_file("foo.c"));
+    }
+
+    #[test]
+    fn test_parse_go_mod_directives() {
+        let go_mod = "module example.com/foo\n\
+            retract v1.0.0 // broken\n\
+            retract [v1.1.0, v1.2.0]\n\
+            tool example.com/bar/cmd/bar\n\
+            godebug default=go1.21\n\
+            ignore ./node_modules\n";
+        assert_eq!(
+            vec![
+                GoModEntry::Module("example.com/foo".to_string()),
+                GoModEntry::Retract("v1.0.0".to_string()),
+                GoModEntry::Retract("[v1.1.0, v1.2.0]".to_string()),
+                GoModEntry::Tool("example.com/bar/cmd/bar".to_string()),
+                GoModEntry::Godebug("default=go1.21".to_string()),
+                GoModEntry::Ignore("./node_modules".to_string()),
+            ],
+            parse_go_mod(go_mod.as_bytes())
+        );
+    }
 
     #[test]
     fn test_replace_no_versions() {

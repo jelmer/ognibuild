@@ -676,8 +676,19 @@ impl crate::buildsystem::BuildSystem for CMake {
         Ok(ret)
     }
 
-    fn test(&self, _session: &dyn Session, _installer: &dyn Installer) -> Result<(), Error> {
-        todo!("Run CMake tests with CTest")
+    fn test(&self, session: &dyn Session, installer: &dyn Installer) -> Result<(), Error> {
+        // CTest runs the test programs, but does not build them.
+        self.build(session, installer)?;
+        session
+            .command(vec![
+                "ctest",
+                "--test-dir",
+                &self.builddir,
+                "--output-on-failure",
+            ])
+            .cwd(&self.path)
+            .run_detecting_problems()?;
+        Ok(())
     }
 
     fn get_declared_outputs(
@@ -925,5 +936,25 @@ check:
         Make::new(td.path())
             .configure(&session, &crate::installer::NullInstaller)
             .unwrap();
+    }
+
+    #[test]
+    fn test_cmake_test() {
+        let mut session = crate::session::plain::PlainSession::new();
+        let td = tempfile::tempdir().unwrap();
+        session.chdir(td.path()).unwrap();
+        let cmake = CMake::new(td.path());
+        for (command, succeeds) in [("true", true), ("false", false)] {
+            std::fs::write(
+                td.path().join("CMakeLists.txt"),
+                format!(
+                    "cmake_minimum_required(VERSION 3.20)\nproject(foo NONE)\n\
+                     enable_testing()\nadd_test(NAME foo COMMAND {command})\n"
+                ),
+            )
+            .unwrap();
+            let result = cmake.test(&session, &crate::installer::NullInstaller::new());
+            assert_eq!(result.is_ok(), succeeds, "{command}: {result:?}");
+        }
     }
 }

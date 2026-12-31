@@ -71,20 +71,31 @@ pub fn declared_deps_from_cpanfile(
 /// This contains the parsed metadata from a META.yml file, which describes
 /// the package and its dependencies.
 pub struct Meta {
-    name: String,
-    #[serde(rename = "abstract")]
-    r#abstract: String,
-    version: String,
-    license: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(rename = "abstract", default)]
+    r#abstract: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    license: Option<String>,
+    #[serde(default)]
     author: Vec<String>,
-    distribution_type: String,
+    #[serde(default)]
+    distribution_type: Option<String>,
+    #[serde(default)]
     requires: HashMap<String, String>,
+    #[serde(default)]
     recommends: HashMap<String, String>,
+    #[serde(default)]
     build_requires: HashMap<String, String>,
+    #[serde(default)]
     resources: HashMap<String, String>,
-    #[serde(rename = "meta-spec")]
+    #[serde(rename = "meta-spec", default)]
     meta_spec: HashMap<String, String>,
-    generated_by: String,
+    #[serde(default)]
+    generated_by: Option<String>,
+    #[serde(default)]
     configure_requires: HashMap<String, String>,
 }
 
@@ -611,6 +622,33 @@ mod tests {
         assert!(
             matches!(result, Err(crate::buildsystem::Error::Unimplemented)),
             "{result:?}"
+        );
+    }
+
+    #[test]
+    fn test_declared_deps_from_meta_yml() {
+        let meta = b"---
+abstract: 'Class utilities.'
+author:
+  - 'Joe Example <joe@example.com>'
+build_requires:
+  Test::More: 0
+generated_by: 'Module::Install version 1.21'
+license: bsd
+name: Class-Utils
+requires:
+  Error::Pure: 0.27
+version: '0.16'
+";
+        assert_eq!(
+            declared_deps_from_meta_yml(&meta[..])
+                .into_iter()
+                .map(|(category, dep)| (category, dep.module))
+                .collect::<Vec<_>>(),
+            vec![
+                (DependencyCategory::Universal, "Error::Pure".to_string()),
+                (DependencyCategory::Build, "Test::More".to_string()),
+            ]
         );
     }
 }
