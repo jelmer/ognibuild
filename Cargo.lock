@@ -3430,6 +3430,7 @@ dependencies = [
  "rand 0.10.5",
  "regex",
  "reqwest",
+ "rust-ini",
  "semver",
  "sequoia-openpgp",
  "serde",
