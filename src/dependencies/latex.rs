@@ -48,6 +48,31 @@ impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::Mi
     }
 }
 
+#[cfg(feature = "debian")]
+impl crate::dependencies::debian::IntoDebianDependency for LatexPackageDependency {
+    fn try_into_debian_dependency(
+        &self,
+        apt: &crate::debian::apt::AptManager,
+    ) -> Option<Vec<super::debian::DebianDependency>> {
+        let path = format!(
+            r"^/usr/share/(texlive/texmf-dist|texmf)/tex/.*/{}\.sty$",
+            regex::escape(&self.package)
+        );
+        let names = apt
+            .get_packages_for_paths(vec![path.as_str()], true, false)
+            .unwrap();
+        if names.is_empty() {
+            return None;
+        }
+        Some(
+            names
+                .iter()
+                .map(|name| super::debian::DebianDependency::new(name))
+                .collect(),
+        )
+    }
+}
+
 /// A resolver for LaTeX package dependencies using tlmgr
 pub struct TlmgrResolver<'a> {
     session: &'a dyn Session,
@@ -153,6 +178,54 @@ mod tests {
     use super::*;
     use crate::buildlog::ToDependency;
     use std::any::Any;
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_possible_deb_dependencies() {
+        use crate::debian::apt::{dependency_to_possible_deb_dependencies, AptManager};
+        use crate::debian::file_search::MemoryAptSearcher;
+        use crate::dependencies::debian::DebianDependency;
+
+        let session = crate::session::plain::PlainSession::new();
+        let files = [
+            (
+                "/usr/share/texlive/texmf-dist/tex/latex/caption/caption.sty",
+                "texlive-latex-recommended",
+            ),
+            (
+                "/usr/share/texlive/texmf-dist/tex/latex/caption/bicaption.sty",
+                "texlive-bicaption",
+            ),
+            (
+                "/usr/share/perl5/LaTeXML/Package/caption.sty.ltxml",
+                "latexml",
+            ),
+            (
+                "/usr/share/texmf/tex/latex/preview/preview.sty",
+                "preview-latex-style",
+            ),
+        ];
+        let searcher = MemoryAptSearcher::new(
+            files
+                .map(|(path, package)| (path.into(), package.to_string()))
+                .into(),
+        );
+        let apt = AptManager::from_session(&session);
+        apt.set_searchers(vec![Box::new(searcher)]);
+        let convert = |package| {
+            dependency_to_possible_deb_dependencies(&apt, &LatexPackageDependency::new(package))
+        };
+
+        assert_eq!(
+            vec![DebianDependency::new("texlive-latex-recommended")],
+            convert("caption")
+        );
+        assert_eq!(
+            vec![DebianDependency::new("preview-latex-style")],
+            convert("preview")
+        );
+        assert_eq!(Vec::<DebianDependency>::new(), convert("nonexistent"));
+    }
 
     #[test]
     fn test_latex_package_dependency_new() {

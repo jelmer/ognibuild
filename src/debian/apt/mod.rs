@@ -631,6 +631,7 @@ pub fn dependency_to_possible_deb_dependencies(
         dep,
         crate::dependencies::autoconf::AutoconfMacroDependency
     );
+    try_into_debian_dependency!(apt, dep, crate::dependencies::latex::LatexPackageDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::LibtoolDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::BoostComponentDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::KF5ComponentDependency);
