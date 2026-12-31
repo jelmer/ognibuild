@@ -284,8 +284,9 @@ pub fn installer_by_name<'a>(
         "apt" => Some(
             Box::new(crate::debian::apt::AptInstaller::from_session(session)) as Box<dyn Installer>,
         ),
+        // Tests of everything that a module needs can take very long.
         "cpan" => Some(
-            Box::new(crate::dependencies::perl::CPAN::new(session, false)) as Box<dyn Installer>,
+            Box::new(crate::dependencies::perl::CPAN::new(session, true)) as Box<dyn Installer>,
         ),
         "ctan" => Some(Box::new(crate::dependencies::latex::ctan(session)) as Box<dyn Installer>),
         "pypi" => Some(
@@ -339,6 +340,7 @@ pub fn native_installers<'a>(
 ) -> Vec<Box<dyn Installer + 'a>> {
     // TODO: Use more dynamic way to load installers
     [
+        "cpan",
         "ctan",
         "pypi",
         "npm",
@@ -533,5 +535,32 @@ pub fn explain_missing_deps(
         Ok(explanations)
     } else {
         Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dependencies::perl::PerlModuleDependency;
+    use crate::session::plain::PlainSession;
+
+    #[test]
+    fn test_auto_installer_perl_module() {
+        let session = PlainSession::new();
+        let installer = auto_installer(&session, InstallationScope::User, None);
+        let explanation = installer
+            .explain(
+                &PerlModuleDependency::simple("Foo::Bar"),
+                InstallationScope::User,
+            )
+            .unwrap();
+        assert_eq!(
+            Some(
+                ["cpan", "-i", "-T", "Foo::Bar"]
+                    .map(str::to_string)
+                    .to_vec()
+            ),
+            explanation.command
+        );
     }
 }
