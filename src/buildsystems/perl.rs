@@ -158,6 +158,25 @@ impl DistZilla {
         }
     }
 
+    /// Check whether any plugins are configured.
+    ///
+    /// Dist::Zilla can't do anything without them. OpenResty packages also have a
+    /// dist.ini, but that doesn't have any sections.
+    fn has_plugins(&self) -> bool {
+        let options = ini::ParseOption {
+            enabled_quote: false,
+            enabled_escape: false,
+            ..Default::default()
+        };
+        match ini::Ini::load_from_file_opt(&self.path, options) {
+            Ok(config) => config.sections().any(|name| name.is_some()),
+            Err(e) => {
+                log::warn!("Unable to parse {}: {}", self.path.display(), e);
+                true
+            }
+        }
+    }
+
     /// Set up the DistZilla build environment.
     ///
     /// # Arguments
@@ -184,7 +203,12 @@ impl DistZilla {
     pub fn probe(path: &Path) -> Option<Box<dyn BuildSystem>> {
         let dist_ini_path = path.join("dist.ini");
         if dist_ini_path.exists() && !path.join("Makefile.PL").exists() {
-            Some(Box::new(Self::new(dist_ini_path)))
+            let dist_zilla = Self::new(dist_ini_path);
+            if dist_zilla.dist_inkt_class.is_none() && !dist_zilla.has_plugins() {
+                log::debug!("Ignoring dist.ini without any Dist::Zilla plugins.");
+                return None;
+            }
+            Some(Box::new(dist_zilla))
         } else {
             None
         }
@@ -578,6 +602,44 @@ impl BuildSystem for PerlBuildTiny {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Return the name of the Dist::Zilla build system if it's detected for a dist.ini.
+    fn probe_dist_ini(contents: &str) -> Option<String> {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("dist.ini"), contents).unwrap();
+        DistZilla::probe(td.path()).map(|bs| bs.name().to_string())
+    }
+
+    #[test]
+    fn test_probe_dist_zilla() {
+        assert_eq!(
+            Some("Dist::Zilla".to_string()),
+            probe_dist_ini(
+                "name = Foo\nauthor = Joe <joe@example.com>\nauthor = Jane\n\n\
+                 ; core\n[@Basic]\n\n[Prereqs / TestRequires]\nTest::More = 0.88\n\n\
+                 [MatchManifest] ; last\nmatch = ^t\\/foo\"\n"
+            )
+        );
+    }
+
+    #[test]
+    fn test_probe_dist_inkt() {
+        assert_eq!(
+            Some("Dist::Zilla".to_string()),
+            probe_dist_ini(";;class='Dist::Inkt::Profile::TOBYINK'\n;;name='Foo'\n")
+        );
+    }
+
+    #[test]
+    fn test_probe_openresty_package() {
+        assert_eq!(
+            None,
+            probe_dist_ini(
+                "name=lua-resty-foo\nauthor=Joe \"joe\" Example (joe)\nis_original=yes\n\
+                 lib_dir=lib\nmain_module=lib/resty/foo.lua\n"
+            )
+        );
+    }
 
     #[test]
     fn test_declared_deps_from_meta_yml() {
