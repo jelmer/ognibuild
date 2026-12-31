@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Args {
-    #[clap(short, long)]
+    #[clap(long)]
     /// Be verbose
     debug: bool,
 
