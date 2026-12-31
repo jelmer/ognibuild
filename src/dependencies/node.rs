@@ -227,6 +227,7 @@ fn command_package(command: &str) -> Option<&str> {
         "if-node-version" => Some("if-node-version"),
         "babel-cli" => Some("babel"),
         "c8" => Some("c8"),
+        "npmignore" => Some("npmignore"),
         "prettier-standard" => Some("prettier-standard"),
         _ => None,
     }
@@ -289,6 +290,14 @@ fn to_node_package_req(requirement: &dyn Dependency) -> Option<NodePackageDepend
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn test_command_from_package() {
+        let requirement = to_node_package_req(&BinaryDependency::new("npmignore")).unwrap();
+        assert_eq!(requirement.package, "npmignore");
+        assert!(to_node_package_req(&BinaryDependency::new("unknown-command")).is_none());
+    }
 
     #[test]
     #[cfg(feature = "debian")]
