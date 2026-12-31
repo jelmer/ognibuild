@@ -45,26 +45,26 @@ impl Dependency for NodePackageDependency {
 
 inventory::submit! { DependencyFamily::new::<NodePackageDependency>("npm-package") }
 
+/// Regular expressions for the package.json files that make a module available.
+///
+/// Copies in the node_modules directory of another package are left out, since
+/// only that package can load them.
+#[cfg(feature = "debian")]
+fn package_json_patterns(name: &str) -> Vec<String> {
+    let name = regex::escape(name);
+    vec![
+        format!("/usr/lib/nodejs/{}/package\\.json", name),
+        format!("/usr/share/nodejs/{}/package\\.json", name),
+    ]
+}
+
 #[cfg(feature = "debian")]
 impl crate::dependencies::debian::IntoDebianDependency for NodePackageDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
-        let paths = vec![
-            format!(
-                "/usr/share/nodejs/.*/node_modules/{}/package\\.json",
-                regex::escape(&self.package)
-            ),
-            format!(
-                "/usr/lib/nodejs/{}/package\\.json",
-                regex::escape(&self.package)
-            ),
-            format!(
-                "/usr/share/nodejs/{}/package\\.json",
-                regex::escape(&self.package)
-            ),
-        ];
+        let paths = package_json_patterns(&self.package);
 
         let names = match apt.get_packages_for_paths(
             paths.iter().map(|p| p.as_str()).collect(),
@@ -166,20 +166,7 @@ impl crate::dependencies::debian::IntoDebianDependency for NodeModuleDependency 
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
-        let paths = vec![
-            format!(
-                "/usr/share/nodejs/.*/node_modules/{}/package\\.json",
-                regex::escape(&self.module)
-            ),
-            format!(
-                "/usr/lib/nodejs/{}/package\\.json",
-                regex::escape(&self.module)
-            ),
-            format!(
-                "/usr/share/nodejs/{}/package\\.json",
-                regex::escape(&self.module)
-            ),
-        ];
+        let paths = package_json_patterns(&self.module);
 
         let names = match apt.get_packages_for_paths(
             paths.iter().map(|p| p.as_str()).collect(),
@@ -291,6 +278,28 @@ fn to_node_package_req(requirement: &dyn Dependency) -> Option<NodePackageDepend
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_package_json_patterns() {
+        let patterns = regex::RegexSet::new(package_json_patterns("is-data-view")).unwrap();
+        let matching = [
+            "/usr/share/nodejs/is-data-view/package.json",
+            "/usr/lib/nodejs/is-data-view/package.json",
+            "/usr/share/nodejs/es-abstract/node_modules/is-data-view/package.json",
+            "/usr/share/nodejs/is-data-view/index.js",
+        ]
+        .into_iter()
+        .filter(|path| patterns.is_match(path))
+        .collect::<Vec<_>>();
+        assert_eq!(
+            vec![
+                "/usr/share/nodejs/is-data-view/package.json",
+                "/usr/lib/nodejs/is-data-view/package.json",
+            ],
+            matching
+        );
+    }
 
     #[test]
     fn test_command_from_package() {
