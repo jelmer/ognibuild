@@ -36,6 +36,62 @@ struct Distribution {
     entry_points: HashMap<String, Vec<String>>,
     /// Names of the compiled extension modules declared by `ext_modules`.
     ext_modules: Vec<String>,
+    /// Whether bdist_wheel would create a platform-specific wheel, because there
+    /// are extension modules or C libraries.
+    platform_specific: bool,
+}
+
+/// Whether the settings in pyproject.toml say that a project builds to a pure
+/// Python wheel.
+///
+/// Returns `None` if that is up to setuptools.
+fn pyproject_is_pure(pyproject: &toml::Table) -> Option<bool> {
+    let setting = |path: &[&str]| {
+        let (first, rest) = path.split_first()?;
+        rest.iter()
+            .try_fold(pyproject.get(*first)?, |value, key| value.get(key))
+    };
+    let backend = setting(&["build-system", "build-backend"]).and_then(|v| v.as_str());
+    match backend.unwrap_or("setuptools.build_meta:__legacy__") {
+        // With bindings = "bin" there is no extension module, but the wheel
+        // still contains a compiled program.
+        "maturin" => Some(false),
+        // TODO(jelmer): Ask Meson; projects that don't install anything
+        // compiled get a pure wheel.
+        "mesonpy" => Some(false),
+        "scikit_build_core.build" => {
+            let wheel = |key| setting(&["tool", "scikit-build", "wheel", key])?.as_bool();
+            Some(!wheel("platlib").or(wheel("cmake")).unwrap_or(true))
+        }
+        "scikit_build_core.setuptools.build_meta" => Some(false),
+        "poetry.core.masonry.api" | "poetry.masonry.api" => {
+            Some(setting(&["tool", "poetry", "build"]).is_none())
+        }
+        "pdm.backend" => Some(
+            setting(&["tool", "pdm", "build", "is-purelib"])
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+        ),
+        // TODO(jelmer): Hatchling build hooks can make the wheel platform
+        // specific.
+        "hatchling.build" | "flit_core.buildapi" | "uv_build" => Some(true),
+        backend => {
+            let compiled = [
+                ["tool", "setuptools", "ext-modules"],
+                ["tool", "setuptools-rust", "ext-modules"],
+                ["tool", "setuptools-rust", "bins"],
+            ]
+            .iter()
+            .any(|path| setting(path).is_some());
+            if compiled {
+                return Some(false);
+            }
+            if !backend.starts_with("setuptools.") {
+                log::warn!("Unknown Python build backend {}", backend);
+            }
+            None
+        }
+    }
 }
 
 fn load_toml(path: &Path) -> Result<pyproject_toml::PyProjectToml, PyErr> {
@@ -308,6 +364,7 @@ r = {
     'packages': getattr(d, "packages", []) or [],
     'requires': d.get_requires() or [],
     'ext_modules': [e.name for e in (getattr(d, "ext_modules", None) or [])],
+    'platform_specific': bool(d.has_ext_modules() or d.has_c_libraries()),
     }
 with open(%(output_path)s, 'w') as f:
     json.dump(r, f)
@@ -349,6 +406,9 @@ fn distribution_from_object(d: &Bound<'_, PyAny>) -> PyResult<Distribution> {
         .filter_map(|ext| ext.getattr("name").ok()?.extract().ok())
         .collect();
 
+    let platform_specific = d.call_method0("has_ext_modules")?.is_truthy()?
+        || d.call_method0("has_c_libraries")?.is_truthy()?;
+
     let requires: Vec<String> = d
         .call_method0("get_requires")?
         .extract()
@@ -364,6 +424,7 @@ fn distribution_from_object(d: &Bound<'_, PyAny>) -> PyResult<Distribution> {
         packages: attr_or_default(d, "packages"),
         requires,
         ext_modules,
+        platform_specific,
     })
 }
 
@@ -603,6 +664,39 @@ impl SetupPy {
         } else {
             self.extract_setup_direct().map(Some)
         }
+    }
+
+    /// Whether the project builds to a pure Python wheel.
+    ///
+    /// Other projects install files that are specific to a platform: extension
+    /// modules, but also e.g. compiled programs. This is the equivalent of
+    /// `Root-Is-Purelib` in the metadata of wheels.
+    ///
+    /// # Arguments
+    /// * `session` - The session to load setup.py in
+    /// * `fixers` - Fixers for problems loading setup.py
+    pub fn is_pure(
+        &self,
+        session: &dyn Session,
+        fixers: Option<&[&dyn BuildFixer<InstallerError>]>,
+    ) -> Result<bool, Error> {
+        match std::fs::read_to_string(self.path.join("pyproject.toml")) {
+            Ok(text) => {
+                let pyproject = text
+                    .parse::<toml::Table>()
+                    .map_err(|e| Error::Other(format!("Unable to parse pyproject.toml: {}", e)))?;
+                if let Some(pure) = pyproject_is_pure(&pyproject) {
+                    return Ok(pure);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::IoError(e)),
+        }
+        // Without a setup.py, extension modules can only come from
+        // pyproject.toml.
+        Ok(self
+            .extract_setup(Some(session), fixers)?
+            .is_none_or(|distribution| !distribution.platform_specific))
     }
 
     fn setup_requires(&self) -> Vec<PythonPackageDependency> {
@@ -1331,6 +1425,92 @@ setup(
         assert_eq!(distribution.packages, vec!["test".to_string()]);
         assert_eq!(distribution.install_requires, vec!["requests".to_string()]);
         assert_eq!(distribution.ext_modules, vec!["test._speedups".to_string()]);
+    }
+
+    #[test]
+    fn test_pyproject_is_pure() {
+        fn is_pure(text: &str) -> Option<bool> {
+            pyproject_is_pure(&text.parse().unwrap())
+        }
+        fn with_backend(backend: &str, rest: &str) -> Option<bool> {
+            is_pure(&format!(
+                "[build-system]\nbuild-backend = \"{backend}\"\n{rest}"
+            ))
+        }
+
+        assert_eq!(is_pure(""), None);
+        assert_eq!(with_backend("setuptools.build_meta", ""), None);
+        assert_eq!(
+            with_backend(
+                "setuptools.build_meta",
+                "[[tool.setuptools.ext-modules]]\nname = \"foo\"\nsources = [\"foo.c\"]\n"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            with_backend(
+                "setuptools.build_meta",
+                "[[tool.setuptools-rust.bins]]\ntarget = \"foo\"\n"
+            ),
+            Some(false)
+        );
+        assert_eq!(with_backend("flit_core.buildapi", ""), Some(true));
+        assert_eq!(
+            with_backend("maturin", "[tool.maturin]\nbindings = \"bin\"\n"),
+            Some(false)
+        );
+        assert_eq!(with_backend("scikit_build_core.build", ""), Some(false));
+        assert_eq!(
+            with_backend(
+                "scikit_build_core.build",
+                "[tool.scikit-build]\nwheel.platlib = false\n"
+            ),
+            Some(true)
+        );
+        assert_eq!(with_backend("poetry.core.masonry.api", ""), Some(true));
+        assert_eq!(
+            with_backend(
+                "poetry.core.masonry.api",
+                "[tool.poetry.build]\nscript = \"build.py\"\n"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            with_backend("pdm.backend", "[tool.pdm.build]\nis-purelib = false\n"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn test_is_pure_setup_py() {
+        if !setuptools_available() {
+            return;
+        }
+
+        fn is_pure(setup_py: &str) -> bool {
+            let mut session = crate::session::plain::PlainSession::new();
+            let temp_dir = tempdir().unwrap();
+            fs::write(temp_dir.path().join("setup.py"), setup_py).unwrap();
+            session.chdir(temp_dir.path()).unwrap();
+            SetupPy::new(temp_dir.path())
+                .is_pure(&session, None)
+                .unwrap()
+        }
+
+        assert!(is_pure("from setuptools import setup\nsetup(name='foo')\n"));
+        assert!(!is_pure(
+            "from setuptools import setup, Extension\n\
+             setup(name='foo', ext_modules=[Extension('foo', ['foo.c'])])\n"
+        ));
+        assert!(!is_pure(
+            "from setuptools import setup, Distribution\n\
+             class Dist(Distribution):\n    def has_ext_modules(self):\n        return True\n\
+             setup(name='foo', distclass=Dist)\n"
+        ));
+        assert!(!is_pure(
+            "from setuptools import setup\n\
+             setup(name='foo', libraries=[('foo', {'sources': ['foo.c']})])\n"
+        ));
     }
 
     #[test]
