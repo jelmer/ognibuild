@@ -212,11 +212,14 @@ impl Make {
             )
         }
 
-        let build_path = self.path.join("build");
+        // As in `setup`: commands run inside the session, where the project is
+        // the session's cwd rather than the host-side `self.path`.
+        let sdir = session.pwd().to_path_buf();
+        let build_path = sdir.join("build");
         let cwd = if session.exists(&build_path.join("Makefile")) {
             &build_path
         } else {
-            &self.path
+            &sdir
         };
 
         let args = [vec!["make"], args, NO_REGEN_MAKE_VARS.to_vec()].concat();
@@ -244,7 +247,7 @@ impl Make {
                         .map(|x| x.as_str())
                         .collect(),
                     )
-                    .cwd(&self.path)
+                    .cwd(&sdir)
                     .run_detecting_problems()?;
                 session.command(args).cwd(cwd).run_detecting_problems()
             }
@@ -256,7 +259,7 @@ impl Make {
             {
                 session
                     .command(vec!["./config"])
-                    .cwd(&self.path)
+                    .cwd(&sdir)
                     .run_detecting_problems()?;
                 session.command(args).cwd(cwd).run_detecting_problems()
             }
@@ -502,13 +505,13 @@ impl CMake {
         session: &dyn Session,
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
-        let build_path = self.path.join(&self.builddir);
+        let build_path = session.pwd().join(&self.builddir);
         if !session.exists(&build_path) {
             session.mkdir(&build_path)?;
         }
         match session
             .command(vec!["cmake", ".", &format!("-B{}", self.builddir)])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()
         {
             Ok(_) => Ok(()),
@@ -517,6 +520,37 @@ impl CMake {
                 Err(e.into())
             }
         }
+    }
+
+    /// Create a source package with CPack, configuring in `builddir`.
+    fn dist_in(
+        &self,
+        session: &dyn Session,
+        builddir: &Path,
+        target_directory: &Path,
+    ) -> Result<std::ffi::OsString, Error> {
+        let builddir_str = builddir.to_str().unwrap();
+        session
+            .command(vec!["cmake", "-S", ".", "-B", builddir_str])
+            .cwd(session.pwd())
+            .run_detecting_problems()?;
+        // Only projects that include the CPack module can be packaged.
+        if !session.exists(&builddir.join("CPackSourceConfig.cmake")) {
+            return Err(Error::Unimplemented);
+        }
+        let dc = crate::dist_catcher::DistCatcher::new(vec![session.external_path(builddir)]);
+        // Projects default to creating archives in several formats.
+        session
+            .command(vec![
+                "cpack",
+                "--config",
+                "CPackSourceConfig.cmake",
+                "-G",
+                "TGZ",
+            ])
+            .cwd(builddir)
+            .run_detecting_problems()?;
+        Ok(dc.copy_single(target_directory)?.unwrap())
     }
 
     /// Probe a directory for a CMake build system.
@@ -537,12 +571,18 @@ impl crate::buildsystem::BuildSystem for CMake {
 
     fn dist(
         &self,
-        _session: &dyn crate::session::Session,
+        session: &dyn crate::session::Session,
         _installer: &dyn crate::installer::Installer,
-        _target_directory: &std::path::Path,
+        target_directory: &std::path::Path,
         _quiet: bool,
     ) -> Result<std::ffi::OsString, crate::buildsystem::Error> {
-        todo!("Package CMake sources with CPack")
+        // CPack packages everything below the source directory, so the
+        // build directory has to live elsewhere.
+        let output = session.command(vec!["mktemp", "-d"]).check_output()?;
+        let builddir = PathBuf::from(String::from_utf8(output).unwrap().trim_end());
+        let result = self.dist_in(session, &builddir, target_directory);
+        session.rmtree(&builddir)?;
+        result
     }
 
     fn build(
@@ -553,7 +593,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         self.setup(session, installer)?;
         session
             .command(vec!["cmake", "--build", &self.builddir])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()?;
         Ok(())
     }
@@ -567,7 +607,7 @@ impl crate::buildsystem::BuildSystem for CMake {
         self.setup(session, installer)?;
         session
             .command(vec!["cmake", "--install", &self.builddir])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()?;
         Ok(())
     }
@@ -587,7 +627,7 @@ impl crate::buildsystem::BuildSystem for CMake {
                 "--target",
                 "clean",
             ])
-            .cwd(&self.path)
+            .cwd(session.pwd())
             .run_detecting_problems()?;
         Ok(())
     }
@@ -683,6 +723,133 @@ check:
             .unwrap();
 
         std::mem::drop(td);
+    }
+
+    /// The project is detected at its host-side path, but make has to run in
+    /// the session's copy of it.
+    #[test]
+    fn test_runs_in_session_directory() {
+        let host = tempfile::tempdir().unwrap();
+        std::fs::write(host.path().join("Makefile"), "all:\n\ttouch built\n").unwrap();
+        let make = Make::probe(host.path()).expect("make");
+
+        let inside = tempfile::tempdir().unwrap();
+        std::fs::copy(host.path().join("Makefile"), inside.path().join("Makefile")).unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(inside.path()).unwrap();
+        std::mem::drop(host);
+
+        make.build(&session, &crate::installer::NullInstaller)
+            .unwrap();
+        assert!(inside.path().join("built").exists());
+    }
+
+    #[test]
+    fn test_dist() {
+        let td = tempfile::tempdir().unwrap();
+        let project = td.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(
+            project.join("Makefile"),
+            "dist:\n\ttar czf foo-1.0.tar.gz Makefile\n",
+        )
+        .unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(&project).unwrap();
+        let make = Make::probe(&project).expect("make");
+
+        let target = tempfile::tempdir().unwrap();
+        let name = make
+            .dist(
+                &session,
+                &crate::installer::NullInstaller,
+                target.path(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(name, std::ffi::OsString::from("foo-1.0.tar.gz"));
+        assert!(target.path().join("foo-1.0.tar.gz").exists());
+    }
+
+    fn cmake_available() -> bool {
+        std::process::Command::new("cpack")
+            .arg("--version")
+            .output()
+            .is_ok()
+    }
+
+    fn cmake_project(cmakelists: &str) -> (tempfile::TempDir, crate::session::plain::PlainSession) {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("CMakeLists.txt"), cmakelists).unwrap();
+        std::fs::write(td.path().join("README"), "hello\n").unwrap();
+        let mut session = crate::session::plain::PlainSession::new();
+        session.chdir(td.path()).unwrap();
+        (td, session)
+    }
+
+    fn tarball_members(path: &Path) -> Vec<String> {
+        let output = std::process::Command::new("tar")
+            .arg("tzf")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let mut members = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>();
+        members.sort();
+        members
+    }
+
+    #[test]
+    fn test_cmake_dist() {
+        if !cmake_available() {
+            return;
+        }
+        let (td, session) = cmake_project(
+            "cmake_minimum_required(VERSION 3.10)\nproject(foo VERSION 1.2 LANGUAGES NONE)\ninclude(CPack)\n",
+        );
+        let cmake = CMake::probe(td.path()).expect("cmake");
+
+        let target = tempfile::tempdir().unwrap();
+        let name = cmake
+            .dist(
+                &session,
+                &crate::installer::NullInstaller,
+                target.path(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(name, std::ffi::OsString::from("foo-1.2-Source.tar.gz"));
+        assert_eq!(
+            tarball_members(&target.path().join(&name)),
+            vec![
+                "foo-1.2-Source/CMakeLists.txt".to_string(),
+                "foo-1.2-Source/README".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_cmake_dist_without_cpack_module() {
+        if !cmake_available() {
+            return;
+        }
+        let (td, session) = cmake_project(
+            "cmake_minimum_required(VERSION 3.10)\nproject(foo VERSION 1.2 LANGUAGES NONE)\n",
+        );
+        let cmake = CMake::probe(td.path()).expect("cmake");
+
+        let target = tempfile::tempdir().unwrap();
+        let result = cmake.dist(
+            &session,
+            &crate::installer::NullInstaller,
+            target.path(),
+            false,
+        );
+        assert!(matches!(result, Err(Error::Unimplemented)));
     }
 
     /// An autotools tree (configure.ac, no Makefile) is detected as Autoconf.

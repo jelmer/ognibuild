@@ -157,16 +157,24 @@ impl Meson {
         }
     }
 
-    fn setup(&self, session: &dyn Session) -> Result<(), Error> {
-        // Get the project directory (parent of meson.build)
+    /// The project directory (parent of meson.build) as seen inside `session`.
+    ///
+    /// `self.path` is a host-side path, which a session with its own root
+    /// knows under a different name.
+    fn project_dir(&self, session: &dyn Session) -> PathBuf {
         let project_dir = self
             .path
             .parent()
             .expect("meson.build should have a parent directory");
+        crate::session::internal_path(session, project_dir)
+    }
+
+    fn setup(&self, session: &dyn Session) -> Result<(), Error> {
+        let project_dir = &self.project_dir(session);
         let build_dir = project_dir.join("build");
 
         if !session.exists(&build_dir) {
-            session.mkdir(&build_dir).unwrap();
+            session.mkdir(&build_dir)?;
         }
         session
             .command(vec!["meson", "setup", "build"])
@@ -182,11 +190,7 @@ impl Meson {
         fixers: Option<&[&dyn BuildFixer<InstallerError>]>,
         args: &[&str],
     ) -> Result<T, InstallerError> {
-        // Get the project directory (parent of meson.build)
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
 
         // Check if we have a configured build directory
         let build_dir = project_dir.join("build");
@@ -228,10 +232,7 @@ impl Meson {
         fixers: Option<&[&dyn BuildFixer<InstallerError>]>,
         args: &[&str],
     ) -> Result<Vec<String>, InstallerError> {
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
 
         // Create a temporary build directory
         let temp_build_dir = project_dir.join(".ognibuild-temp-build");
@@ -314,10 +315,7 @@ impl BuildSystem for Meson {
         _quiet: bool,
     ) -> Result<std::ffi::OsString, Error> {
         self.setup(session)?;
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
         let dc = DistCatcher::new(vec![
             session.external_path(&project_dir.join("build/meson-dist"))
         ]);
@@ -346,10 +344,7 @@ impl BuildSystem for Meson {
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
         self.setup(session)?;
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
         session
             .command(vec!["ninja", "-C", "build", "test"])
             .cwd(project_dir)
@@ -364,10 +359,7 @@ impl BuildSystem for Meson {
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
         self.setup(session)?;
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
         session
             .command(vec!["ninja", "-C", "build"])
             .cwd(project_dir)
@@ -382,10 +374,7 @@ impl BuildSystem for Meson {
         _installer: &dyn crate::installer::Installer,
     ) -> Result<(), Error> {
         self.setup(session)?;
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
         session
             .command(vec!["ninja", "-C", "build", "clean"])
             .cwd(project_dir)
@@ -401,10 +390,7 @@ impl BuildSystem for Meson {
         _install_target: &crate::buildsystem::InstallTarget,
     ) -> Result<(), Error> {
         self.setup(session)?;
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
         session
             .command(vec!["ninja", "-C", "build", "install"])
             .cwd(project_dir)
@@ -422,13 +408,10 @@ impl BuildSystem for Meson {
 
         // Use --scan-dependencies directly on the meson.build file
         // This is the correct usage - scan-dependencies works on source files, not build dirs
-        // Get the project directory (parent of meson.build)
-        let project_dir = self
-            .path
-            .parent()
-            .expect("meson.build should have a parent directory");
+        let project_dir = &self.project_dir(session);
 
-        let meson_file_str = self.path.to_string_lossy();
+        let meson_file = crate::session::internal_path(session, &self.path);
+        let meson_file_str = meson_file.to_string_lossy();
         let scan_args = vec![
             "meson",
             "introspect",
@@ -681,6 +664,26 @@ int main(int argc, char *argv[]) {
         )?;
 
         Ok(())
+    }
+
+    /// The project is detected at its path outside the session, but has to
+    /// be set up at its path inside it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_setup_in_session_with_own_root() {
+        let Some(session) = crate::session::unshare::test_session() else {
+            return;
+        };
+        let internal = Path::new("/tmp/ognibuild-meson-setup-test");
+        session.mkdir(internal).unwrap();
+        let meson = Meson::new(&session.external_path(&internal.join("meson.build")));
+        assert_eq!(meson.project_dir(&*session), internal);
+
+        // There is no meson in the test session, so only the build directory
+        // gets created.
+        meson.setup(&*session).unwrap_err();
+        assert!(session.exists(&internal.join("build")));
+        session.rmtree(internal).unwrap();
     }
 
     #[test]
