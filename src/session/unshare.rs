@@ -128,10 +128,10 @@ fn compression_flag(path: &Path) -> Result<Option<&str>, crate::session::Error> 
 
 /// Enter the session root with a working `/dev`, then exec the command.
 ///
-/// A tarball cannot carry device nodes (creating them needs CAP_MKNOD, which an
-/// unprivileged extraction does not have, and which the kernel forbids in a user
-/// namespace regardless), so the root's `/dev` holds at best plain files. apt,
-/// among others, needs a real `/dev/null`, and fails in ways that look like
+/// Device nodes cannot be created when unpacking a tarball (that needs
+/// CAP_MKNOD, which the kernel does not grant in a user namespace), so
+/// `from_tarball` leaves everything under `/dev` out and it is populated here.
+/// apt, among others, needs a real `/dev/null`, and fails in ways that look like
 /// network timeouts when it cannot open one.
 ///
 /// mknod being out, the host's nodes are bind-mounted in instead. Only the
@@ -156,10 +156,67 @@ for node in null zero full random urandom tty; do
     : > "$root/dev/$node"
     mount --bind "/dev/$node" "$root/dev/$node"
 done
+ln -sfn /proc/self/fd "$root/dev/fd"
+ln -sfn /proc/self/fd/0 "$root/dev/stdin"
+ln -sfn /proc/self/fd/1 "$root/dev/stdout"
+ln -sfn /proc/self/fd/2 "$root/dev/stderr"
 mkdir -p "$root/dev/shm"
 mount --rbind /dev/shm "$root/dev/shm"
 exec unshare --root="$root" --wd="$wd" -- "$@"
 "#;
+
+/// Unpack a root tarball into `root`.
+///
+/// tar runs in a user namespace, since the tarball may hold files owned by
+/// other users.
+fn extract_tarball(
+    path: &Path,
+    f: std::fs::File,
+    root: &Path,
+) -> Result<(), crate::session::Error> {
+    let output = std::process::Command::new("unshare")
+        .arg("--map-users=auto")
+        .arg("--map-groups=auto")
+        .arg("--fork")
+        .arg("--pid")
+        .arg("--mount-proc")
+        .arg("--net")
+        .arg("--uts")
+        .arg("--ipc")
+        .arg("--wd")
+        .arg(root)
+        .arg("--")
+        .arg("tar")
+        // -p preserves special permission bits (notably the sticky bit on
+        // /tmp). Without it tar applies the umask and drops them, leaving
+        // /tmp non-sticky and unwritable by apt's _apt sandbox user.
+        .arg("xp")
+        // Device nodes cannot be created in a user namespace. /dev is set up
+        // when a command is run instead.
+        .arg("--anchored")
+        .arg("--exclude=./dev/*")
+        .arg("--exclude=dev/*")
+        .arg("--exclude=/dev/*")
+        .arg(compression_flag(path)?.unwrap_or("--"))
+        .stdin(std::process::Stdio::from(f))
+        .stderr(std::process::Stdio::piped())
+        .output()?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let msg = match stderr.lines().next() {
+            Some(line) => format!("tar failed: {}", line),
+            None => "tar failed".to_string(),
+        };
+        let details = if stderr.is_empty() {
+            None
+        } else {
+            Some(stderr)
+        };
+        return Err(crate::session::Error::SetupFailure(msg, details));
+    }
+    Ok(())
+}
 
 /// Get the path to a cached Debian tarball if it exists
 ///
@@ -242,41 +299,7 @@ impl UnshareSession {
             })?;
         }
 
-        let output = std::process::Command::new("unshare")
-            .arg("--map-users=auto")
-            .arg("--map-groups=auto")
-            .arg("--fork")
-            .arg("--pid")
-            .arg("--mount-proc")
-            .arg("--net")
-            .arg("--uts")
-            .arg("--ipc")
-            .arg("--wd")
-            .arg(root)
-            .arg("--")
-            .arg("tar")
-            // -p preserves special permission bits (notably the sticky bit on
-            // /tmp). Without it tar applies the umask and drops them, leaving
-            // /tmp non-sticky and unwritable by apt's _apt sandbox user.
-            .arg("xp")
-            .arg(compression_flag(path)?.unwrap_or("--"))
-            .stdin(std::process::Stdio::from(f))
-            .stderr(std::process::Stdio::piped())
-            .output()?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            let msg = match stderr.lines().next() {
-                Some(line) => format!("tar failed: {}", line),
-                None => "tar failed".to_string(),
-            };
-            let details = if stderr.is_empty() {
-                None
-            } else {
-                Some(stderr)
-            };
-            return Err(crate::session::Error::SetupFailure(msg, details));
-        }
+        extract_tarball(path, f, root)?;
 
         let root = root.to_path_buf();
         let s = Self {
@@ -1045,6 +1068,7 @@ mod tests {
         let dirs = output.split_whitespace().collect::<Vec<&str>>();
         assert!(dirs.contains(&"bin"));
         assert!(dirs.contains(&"dev"));
+        assert_eq!(read_dev_links(&session), DEV_LINKS);
         assert!(dirs.contains(&"etc"));
         assert!(dirs.contains(&"home"));
         assert!(dirs.contains(&"lib"));
@@ -1142,6 +1166,78 @@ mod tests {
         );
     }
 
+    const DEV_LINKS: &str = "/proc/self/fd\n/proc/self/fd/0\n/proc/self/fd/1\n/proc/self/fd/2\n";
+
+    fn read_dev_links(session: &UnshareSession) -> String {
+        let out = session
+            .check_output(
+                vec![
+                    "readlink",
+                    "/dev/fd",
+                    "/dev/stdin",
+                    "/dev/stdout",
+                    "/dev/stderr",
+                ],
+                Some(std::path::Path::new("/")),
+                None,
+                None,
+            )
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn test_dev_links() {
+        let session = if let Some(session) = test_session() {
+            session
+        } else {
+            return;
+        };
+        assert_eq!(read_dev_links(&session), DEV_LINKS);
+    }
+
+    /// A ustar header for an empty member of the given type.
+    fn tar_header(name: &str, typeflag: u8, major: u32, minor: u32) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(b"00000000000\0");
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = typeflag;
+        h[257..265].copy_from_slice(b"ustar\x0000");
+        h[329..337].copy_from_slice(format!("{:07o}\0", major).as_bytes());
+        h[337..345].copy_from_slice(format!("{:07o}\0", minor).as_bytes());
+        let sum: u32 = h.iter().map(|b| *b as u32).sum();
+        h[148..156].copy_from_slice(format!("{:06o}\0 ", sum).as_bytes());
+        h
+    }
+
+    #[test]
+    fn test_extract_skips_dev() {
+        // Needs a working user namespace, like the session itself.
+        if test_session().is_none() {
+            return;
+        }
+        let tempdir = tempfile::tempdir().unwrap();
+        let path = tempdir.path().join("root.tar");
+        let mut data = Vec::new();
+        data.extend(tar_header("./dev/console", b'3', 5, 1));
+        data.extend(tar_header("./hostname", b'0', 0, 0));
+        data.extend([0u8; 1024]);
+        std::fs::write(&path, data).unwrap();
+
+        let root = RootDir::new().unwrap();
+        extract_tarball(&path, std::fs::File::open(&path).unwrap(), root.path()).unwrap();
+        let names = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec![std::ffi::OsString::from("hostname")]);
+    }
+
     #[test]
     fn test_dev_shm_writable() {
         let session = if let Some(session) = test_session() {
@@ -1213,6 +1309,7 @@ mod tests {
         let dirs = output.split_whitespace().collect::<Vec<&str>>();
         assert!(dirs.contains(&"bin"));
         assert!(dirs.contains(&"dev"));
+        assert_eq!(read_dev_links(&session), DEV_LINKS);
         assert!(dirs.contains(&"etc"));
         assert!(dirs.contains(&"home"));
         assert!(dirs.contains(&"lib"));
