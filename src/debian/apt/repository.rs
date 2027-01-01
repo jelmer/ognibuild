@@ -108,12 +108,31 @@ fn load_unverified_release(
     dist_url: &url::Url,
     load_url: impl Fn(&url::Url) -> Result<Box<dyn Read>, Error>,
 ) -> Option<String> {
+    let inrelease_url = dist_url.join("InRelease").unwrap();
     let release_url = dist_url.join("Release").unwrap();
     let mut release = Vec::new();
-    let loaded = load_url(&release_url).and_then(|mut r| Ok(r.read_to_end(&mut release)?));
+    let loaded = load_url(&inrelease_url)
+        .or_else(|_| load_url(&release_url))
+        .and_then(|mut r| Ok(r.read_to_end(&mut release)?));
     if let Err(e) = loaded {
-        log::warn!("Unable to download {}: {}", release_url, e);
+        log::warn!(
+            "Unable to download {} or {}: {}",
+            inrelease_url,
+            release_url,
+            e
+        );
         return None;
+    }
+    // APT stores an InRelease file that it can't verify as Release in its
+    // lists directory, so either can be clearsigned.
+    if release.starts_with(b"-----BEGIN PGP SIGNED MESSAGE-----") {
+        release = match crate::debian::apt::verify::read_clearsigned_unverified(&release) {
+            Ok(payload) => payload,
+            Err(e) => {
+                log::error!("Unable to read APT Release for {}: {}", dist_url, e);
+                return None;
+            }
+        };
     }
     Some(String::from_utf8_lossy(&release).into_owned())
 }
@@ -898,9 +917,8 @@ mod tests {
         assert!(urls.is_empty(), "expected no URLs, got {:?}", urls);
     }
 
-    #[test]
-    fn test_contents_urls_trusted_source() {
-        // Like APT, don't need a key for a source that is marked as trusted.
+    /// Get the Contents URLs for a trusted source with just a Release file.
+    fn trusted_contents_urls(release: Vec<u8>) -> Vec<String> {
         let td = tempfile::tempdir().unwrap();
         std::fs::write(
             td.path().join("sources.list"),
@@ -910,9 +928,7 @@ mod tests {
         let repos = apt_sources::Repositories::load_from_directory_strict(td.path()).unwrap();
         let load_url = |url: &url::Url| -> Result<Box<dyn Read>, Error> {
             if url.path().ends_with("/Release") {
-                let release =
-                    "Origin: Foo\nMD5Sum:\n 0000000000000000000000000000000a 1 main/Contents-amd64.gz\n";
-                Ok(Box::new(std::io::Cursor::new(release)))
+                Ok(Box::new(std::io::Cursor::new(release.clone())))
             } else {
                 Err(Error::FileNotFoundError(url.to_string()))
             }
@@ -920,12 +936,20 @@ mod tests {
         let resolve_certs = |_signature: Option<&apt_sources::signature::Signature>| {
             Err(crate::debian::apt::verify::Error::NoTrustedKeys)
         };
-        assert_eq!(
-            contents_urls_from_sources(&repos, "amd64", load_url, resolve_certs)
-                .map(|url| url.to_string())
-                .collect::<Vec<_>>(),
-            vec!["https://example.com/dists/foo/main/Contents-amd64"]
-        );
+        contents_urls_from_sources(&repos, "amd64", load_url, resolve_certs)
+            .map(|url| url.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_contents_urls_trusted_source() {
+        // Like APT, don't need a key for a source that is marked as trusted.
+        let release =
+            "Origin: Foo\nMD5Sum:\n 0000000000000000000000000000000a 1 main/Contents-amd64.gz\n";
+        let expected = vec!["https://example.com/dists/foo/main/Contents-amd64"];
+        assert_eq!(trusted_contents_urls(release.into()), expected);
+        let (signed, _) = clearsign_release(release);
+        assert_eq!(trusted_contents_urls(signed), expected);
     }
 
     #[test]
