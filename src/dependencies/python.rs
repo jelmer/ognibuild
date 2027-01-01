@@ -256,7 +256,7 @@ impl Dependency for PythonPackageDependency {
         "python-package"
     }
 
-    fn present(&self, session: &dyn Session) -> bool {
+    fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         let python_version = find_python_version(self.0.marker.to_dnf()).unwrap_or_default();
         let name = self.0.name.to_string();
         let output = match session.check_output(
@@ -273,16 +273,20 @@ impl Dependency for PythonPackageDependency {
             Ok(output) => output,
             // Without the interpreter there is nothing installed for it.
             Err(crate::session::Error::CalledProcessError(_))
-            | Err(crate::session::Error::MissingBinary { .. }) => return false,
-            Err(e) => panic!("Unable to look up the installed version of {}: {}", name, e),
+            | Err(crate::session::Error::MissingBinary { .. }) => return Ok(false),
+            Err(e) => return Err(e.into()),
         };
-        let installed = String::from_utf8(output).unwrap();
+        let installed =
+            String::from_utf8(output).map_err(|e| crate::dependency::Error::Command {
+                command: python_version.executable().to_string(),
+                message: e.to_string(),
+            })?;
         // TODO: check that the dependencies of the requested extras are present too
         let Some(pep508_rs::VersionOrUrl::VersionSpecifier(specifiers)) = &self.0.version_or_url
         else {
-            return true;
+            return Ok(true);
         };
-        match installed.trim().parse::<pep440_rs::Version>() {
+        Ok(match installed.trim().parse::<pep440_rs::Version>() {
             Ok(version) => specifiers.contains(&version),
             Err(e) => {
                 log::warn!(
@@ -293,10 +297,10 @@ impl Dependency for PythonPackageDependency {
                 );
                 false
             }
-        }
+        })
     }
 
-    fn project_present(&self, _session: &dyn Session) -> bool {
+    fn project_present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         // TODO: check in the virtualenv, if any
         todo!()
     }
@@ -406,8 +410,8 @@ impl Dependency for PythonModuleDependency {
         "python-module"
     }
 
-    fn present(&self, session: &dyn Session) -> bool {
-        session
+    fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
+        Ok(session
             .command(vec![
                 self.python_executable(),
                 "-c",
@@ -416,13 +420,12 @@ impl Dependency for PythonModuleDependency {
             ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .run()
-            .unwrap()
-            .success()
+            .run()?
+            .success())
     }
 
-    fn project_present(&self, _session: &dyn Session) -> bool {
-        false
+    fn project_present(&self, _session: &dyn Session) -> Result<bool, crate::dependency::Error> {
+        Ok(false)
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -1384,7 +1387,7 @@ impl Dependency for PythonDependency {
         "python"
     }
 
-    fn present(&self, session: &dyn Session) -> bool {
+    fn present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         let cmd = match self.min_version {
             Some(ref min_version) => vec![
                 self.executable().to_string(),
@@ -1400,18 +1403,17 @@ impl Dependency for PythonDependency {
                 "import sys; sys.exit(0 if sys.version_info >= (3, 0) else 1)".to_string(),
             ],
         };
-        session
+        Ok(session
             .command(cmd.iter().map(|s| s.as_str()).collect())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .run()
-            .unwrap()
-            .success()
+            .run()?
+            .success())
     }
 
-    fn project_present(&self, session: &dyn Session) -> bool {
+    fn project_present(&self, session: &dyn Session) -> Result<bool, crate::dependency::Error> {
         // Check if a virtualenv is present
-        session.exists(Path::new("bin/python"))
+        Ok(session.exists(Path::new("bin/python")))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1509,6 +1511,7 @@ mod tests {
         PythonPackageDependency::try_from(requirement)
             .unwrap()
             .present(&session)
+            .unwrap()
     }
 
     #[test]
@@ -1540,11 +1543,21 @@ mod tests {
         {
             return;
         }
-        assert!(PythonModuleDependency::simple("json").present(&session));
-        assert!(PythonModuleDependency::simple("json.decoder").present(&session));
-        assert!(!PythonModuleDependency::simple("json.nonexistent").present(&session));
-        assert!(!PythonModuleDependency::simple("nonexistent_module").present(&session));
-        assert!(!PythonModuleDependency::simple("nonexistent_module.sub").present(&session));
+        assert!(PythonModuleDependency::simple("json")
+            .present(&session)
+            .unwrap());
+        assert!(PythonModuleDependency::simple("json.decoder")
+            .present(&session)
+            .unwrap());
+        assert!(!PythonModuleDependency::simple("json.nonexistent")
+            .present(&session)
+            .unwrap());
+        assert!(!PythonModuleDependency::simple("nonexistent_module")
+            .present(&session)
+            .unwrap());
+        assert!(!PythonModuleDependency::simple("nonexistent_module.sub")
+            .present(&session)
+            .unwrap());
     }
 
     #[test]
