@@ -180,6 +180,7 @@ fn main() -> Result<(), i32> {
             phase,
             lines,
             secondary,
+            description,
             ..
         }) => {
             let mut header = if let Some(phase) = phase {
@@ -199,8 +200,11 @@ fn main() -> Result<(), i32> {
             }
             header.write_str(":").unwrap();
             log::error!("{}", header);
-            for line in lines {
+            for line in &lines {
                 log::error!("  {}", line);
+            }
+            if let Some(description) = description.filter(|d| !lines.contains(d)) {
+                log::error!("  {}", description);
             }
             if args.output_directory.is_none() {
                 rescue_build_log(&output_directory, Some(&tree)).unwrap();
