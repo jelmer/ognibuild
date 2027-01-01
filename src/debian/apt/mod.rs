@@ -257,6 +257,35 @@ impl<'a> AptManager<'a> {
         )
     }
 
+    /// Add an APT repository and fetch its indexes.
+    ///
+    /// If apt-file is installed, that includes the index of the files in its
+    /// packages.
+    ///
+    /// # Arguments
+    /// * `entry` - Entry for the repository in the format of sources.list(5)
+    pub fn add_repository(&self, entry: &str) -> Result<(), Error> {
+        crate::session::with_network(self.session, || {
+            // Minimal images don't have these.
+            if entry.contains("https://") {
+                self.run_apt(vec!["update"])?;
+                self.run_apt(vec!["install", "ca-certificates"])?;
+            }
+            self.session
+                .command(vec![
+                    "sh",
+                    "-c",
+                    r#"printf '%s\n' "$1" >> /etc/apt/sources.list.d/ognibuild.list"#,
+                    "sh",
+                    entry,
+                ])
+                .cwd(std::path::Path::new("/"))
+                .user("root")
+                .check_call()?;
+            self.run_apt(vec!["update"])
+        })
+    }
+
     /// Satisfy package dependencies using APT.
     ///
     /// Fetching needs the network, which a session may be isolated from, so the
