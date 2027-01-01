@@ -170,7 +170,7 @@ impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
-    ) -> Option<Vec<super::debian::DebianDependency>> {
+    ) -> Result<Option<Vec<super::debian::DebianDependency>>, crate::debian::apt::Error> {
         let names = if self.0.name == "R" {
             vec!["r-base-core".to_string()]
         } else {
@@ -180,18 +180,21 @@ impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
         };
 
         if names.is_empty() {
-            return None;
+            return Ok(None);
         }
 
         let version = match self.0.version.as_ref() {
             Some((constraint, version)) => Some((
-                r_constraint_to_debian(constraint)?,
+                match r_constraint_to_debian(constraint) {
+                    Some(constraint) => constraint,
+                    None => return Ok(None),
+                },
                 r_version_to_debian(version),
             )),
             None => None,
         };
 
-        Some(
+        Ok(Some(
             names
                 .into_iter()
                 .map(|name| match &version {
@@ -205,7 +208,7 @@ impl crate::dependencies::debian::IntoDebianDependency for RPackageDependency {
                     None => super::debian::DebianDependency::new(&name),
                 })
                 .collect(),
-        )
+        ))
     }
 }
 
@@ -341,7 +344,11 @@ mod tests {
         );
         let apt = AptManager::from_session(&session);
         apt.set_searchers(vec![Box::new(searcher)]);
-        let convert = |s: &str| RPackageDependency::from_str(s).try_into_debian_dependency(&apt);
+        let convert = |s: &str| {
+            RPackageDependency::from_str(s)
+                .try_into_debian_dependency(&apt)
+                .unwrap()
+        };
         let dependency = |s| Some(vec![DebianDependency::new(s)]);
 
         assert_eq!(dependency("r-cran-curl"), convert("curl"));
