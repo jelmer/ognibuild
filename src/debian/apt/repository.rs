@@ -101,12 +101,108 @@ pub fn read_contents_file<R: Read>(f: R) -> impl Iterator<Item = (String, String
     })
 }
 
+/// Load the Release file of a repository that is marked as trusted.
+///
+/// Like APT, accept it without a valid signature.
+fn load_unverified_release(
+    dist_url: &url::Url,
+    load_url: impl Fn(&url::Url) -> Result<Box<dyn Read>, Error>,
+) -> Option<String> {
+    let release_url = dist_url.join("Release").unwrap();
+    let mut release = Vec::new();
+    let loaded = load_url(&release_url).and_then(|mut r| Ok(r.read_to_end(&mut release)?));
+    if let Err(e) = loaded {
+        log::warn!("Unable to download {}: {}", release_url, e);
+        return None;
+    }
+    Some(String::from_utf8_lossy(&release).into_owned())
+}
+
+/// Load the Release file of a repository, and verify its signature.
+fn load_verified_release(
+    dist_url: &url::Url,
+    signature: Option<&apt_sources::signature::Signature>,
+    load_url: impl Fn(&url::Url) -> Result<Box<dyn Read>, Error>,
+    resolve_certs: impl Fn(
+        Option<&apt_sources::signature::Signature>,
+    ) -> Result<Vec<sequoia_openpgp::Cert>, crate::debian::apt::verify::Error>,
+) -> Option<String> {
+    // Resolve the keys this repository is trusted against before
+    // touching any Release file: a Release we cannot verify must not
+    // contribute any Contents URL.
+    let certs = match resolve_certs(signature) {
+        Ok(certs) => certs,
+        Err(e) => {
+            log::error!(
+                "Refusing to use APT Release for {}: no trusted keys: {}",
+                dist_url,
+                e
+            );
+            return None;
+        }
+    };
+    // Prefer the clearsigned InRelease; fall back to a detached
+    // Release + Release.gpg. In both cases we parse only the bytes
+    // whose signature verified, never the raw download.
+    let inrelease_url: Url = dist_url.join("InRelease").unwrap();
+    match load_url(&inrelease_url) {
+        Ok(mut response) => {
+            let mut signed = Vec::new();
+            response.read_to_end(&mut signed).unwrap();
+            match crate::debian::apt::verify::verify_clearsigned(&signed, certs) {
+                Ok(payload) => Some(String::from_utf8_lossy(&payload).into_owned()),
+                Err(e) => {
+                    log::error!(
+                        "APT Release signature verification failed for {}: {}",
+                        inrelease_url,
+                        e
+                    );
+                    None
+                }
+            }
+        }
+        Err(_) => {
+            let release_url = dist_url.join("Release").unwrap();
+            let signature_url = dist_url.join("Release.gpg").unwrap();
+            let mut release_bytes = Vec::new();
+            let mut signature_bytes = Vec::new();
+            let loaded = load_url(&release_url).and_then(|mut r| {
+                r.read_to_end(&mut release_bytes)?;
+                let mut s = load_url(&signature_url)?;
+                s.read_to_end(&mut signature_bytes)?;
+                Ok(())
+            });
+            if let Err(e) = loaded {
+                log::warn!(
+                    "Unable to download {} or {} (+ Release.gpg): {}",
+                    inrelease_url,
+                    release_url,
+                    e
+                );
+                return None;
+            }
+            if let Err(e) =
+                crate::debian::apt::verify::verify_detached(&release_bytes, &signature_bytes, certs)
+            {
+                log::error!(
+                    "APT Release signature verification failed for {}: {}",
+                    release_url,
+                    e
+                );
+                return None;
+            }
+            Some(String::from_utf8_lossy(&release_bytes).into_owned())
+        }
+    }
+}
+
 /// Get URLs for contents files from a repository entry.
 ///
 /// The repository's `InRelease`/`Release` file is verified against the keys the
 /// repository is trusted with (its `Signed-By`, or APT's default trusted
 /// keyrings) before any Contents URL is derived from it. A repository whose
-/// Release cannot be verified yields no Contents URLs.
+/// Release cannot be verified yields no Contents URLs, unless it is explicitly
+/// marked as trusted.
 ///
 /// # Arguments
 /// * `repo` - Repository to get contents URLs from
@@ -154,74 +250,18 @@ pub fn contents_urls_from_repository<'a>(
             }
             .parse()
             .unwrap();
-            // Resolve the keys this repository is trusted against before
-            // touching any Release file: a Release we cannot verify must not
-            // contribute any Contents URL.
-            let certs = match resolve_certs(repo.signature.as_ref()) {
-                Ok(certs) => certs,
-                Err(e) => {
-                    log::error!(
-                        "Refusing to use APT Release for {}: no trusted keys: {}",
-                        dist_url,
-                        e
-                    );
-                    return Box::new(vec![].into_iter());
-                }
+            let release = if repo.trusted == Some(true) {
+                load_unverified_release(&dist_url, &load_url)
+            } else {
+                load_verified_release(
+                    &dist_url,
+                    repo.signature.as_ref(),
+                    &load_url,
+                    &resolve_certs,
+                )
             };
-            // Prefer the clearsigned InRelease; fall back to a detached
-            // Release + Release.gpg. In both cases we parse only the bytes
-            // whose signature verified, never the raw download.
-            let inrelease_url: Url = dist_url.join("InRelease").unwrap();
-            let release = match load_url(&inrelease_url) {
-                Ok(mut response) => {
-                    let mut signed = Vec::new();
-                    response.read_to_end(&mut signed).unwrap();
-                    match crate::debian::apt::verify::verify_clearsigned(&signed, certs) {
-                        Ok(payload) => String::from_utf8_lossy(&payload).into_owned(),
-                        Err(e) => {
-                            log::error!(
-                                "APT Release signature verification failed for {}: {}",
-                                inrelease_url,
-                                e
-                            );
-                            return Box::new(vec![].into_iter());
-                        }
-                    }
-                }
-                Err(_) => {
-                    let release_url = dist_url.join("Release").unwrap();
-                    let signature_url = dist_url.join("Release.gpg").unwrap();
-                    let mut release_bytes = Vec::new();
-                    let mut signature_bytes = Vec::new();
-                    let loaded = load_url(&release_url).and_then(|mut r| {
-                        r.read_to_end(&mut release_bytes)?;
-                        let mut s = load_url(&signature_url)?;
-                        s.read_to_end(&mut signature_bytes)?;
-                        Ok(())
-                    });
-                    if let Err(e) = loaded {
-                        log::warn!(
-                            "Unable to download {} or {} (+ Release.gpg): {}",
-                            inrelease_url,
-                            release_url,
-                            e
-                        );
-                        return Box::new(vec![].into_iter());
-                    }
-                    if let Err(e) = crate::debian::apt::verify::verify_detached(
-                        &release_bytes,
-                        &signature_bytes,
-                        certs,
-                    ) {
-                        log::error!(
-                            "APT Release signature verification failed for {}: {}",
-                            release_url,
-                            e
-                        );
-                        return Box::new(vec![].into_iter());
-                    }
-                    String::from_utf8_lossy(&release_bytes).into_owned()
-                }
+            let Some(release) = release else {
+                return Box::new(vec![].into_iter());
             };
             // Map each Release-listed Contents file by its dist-relative path
             // with any compression extension stripped (e.g.
@@ -856,6 +896,36 @@ mod tests {
         let urls: Vec<url::Url> =
             contents_urls_from_sources(&repos, "amd64", &load_url, &resolve_certs).collect();
         assert!(urls.is_empty(), "expected no URLs, got {:?}", urls);
+    }
+
+    #[test]
+    fn test_contents_urls_trusted_source() {
+        // Like APT, don't need a key for a source that is marked as trusted.
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(
+            td.path().join("sources.list"),
+            "deb [trusted=yes] https://example.com/ foo main\n",
+        )
+        .unwrap();
+        let repos = apt_sources::Repositories::load_from_directory_strict(td.path()).unwrap();
+        let load_url = |url: &url::Url| -> Result<Box<dyn Read>, Error> {
+            if url.path().ends_with("/Release") {
+                let release =
+                    "Origin: Foo\nMD5Sum:\n 0000000000000000000000000000000a 1 main/Contents-amd64.gz\n";
+                Ok(Box::new(std::io::Cursor::new(release)))
+            } else {
+                Err(Error::FileNotFoundError(url.to_string()))
+            }
+        };
+        let resolve_certs = |_signature: Option<&apt_sources::signature::Signature>| {
+            Err(crate::debian::apt::verify::Error::NoTrustedKeys)
+        };
+        assert_eq!(
+            contents_urls_from_sources(&repos, "amd64", load_url, resolve_certs)
+                .map(|url| url.to_string())
+                .collect::<Vec<_>>(),
+            vec!["https://example.com/dists/foo/main/Contents-amd64"]
+        );
     }
 
     #[test]
