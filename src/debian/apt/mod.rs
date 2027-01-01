@@ -145,6 +145,11 @@ pub struct AptManager<'a> {
     searchers: RwLock<Option<Vec<Box<dyn crate::debian::file_search::FileSearcher<'a> + 'a>>>>,
 }
 
+/// Arguments that let apt use versions from repositories with a lower priority.
+///
+/// Versions of apt that don't know the option ignore it.
+const ANY_PRIORITY: &[&str] = &["-o", "APT::Solver::Strict-Pinning=false"];
+
 /// Entry for APT satisfy command.
 ///
 /// Represents either a required package or a package conflict.
@@ -329,10 +334,12 @@ impl<'a> AptManager<'a> {
     /// # Returns
     /// Ok on success, Error if dependencies cannot be satisfied
     pub fn satisfy(&self, deps: Vec<SatisfyEntry>) -> Result<(), Error> {
-        crate::session::with_network(self.session, || {
-            self.satisfy_phase(deps.clone(), SatisfyPhase::Download)
-        })?;
-        self.satisfy_phase(deps, SatisfyPhase::Install)
+        satisfy_phases(|phase, extra_args| match phase {
+            SatisfyPhase::Download => crate::session::with_network(self.session, || {
+                self.run_satisfy(&deps, phase, extra_args)
+            }),
+            _ => self.run_satisfy(&deps, phase, extra_args),
+        })
     }
 
     /// Satisfy package dependencies using APT, running only the given phase.
@@ -346,8 +353,23 @@ impl<'a> AptManager<'a> {
     /// * `deps` - List of dependencies to satisfy (required or conflicts)
     /// * `phase` - Which apt phase(s) to run
     pub fn satisfy_phase(&self, deps: Vec<SatisfyEntry>, phase: SatisfyPhase) -> Result<(), Error> {
-        let args = satisfy_args(&deps, phase);
-        self.run_apt(args.iter().map(|s| s.as_str()).collect())
+        self.run_satisfy(&deps, phase, &[])
+    }
+
+    fn run_satisfy(
+        &self,
+        deps: &[SatisfyEntry],
+        phase: SatisfyPhase,
+        extra_args: &[&str],
+    ) -> Result<(), Error> {
+        let deps = deps.iter().map(SatisfyEntry::apt_arg).collect::<Vec<_>>();
+        let args = ["satisfy"]
+            .into_iter()
+            .chain(extra_args.iter().copied())
+            .chain(phase.flag())
+            .chain(deps.iter().map(|d| d.as_ref()))
+            .collect();
+        self.run_apt(args)
     }
 
     /// Generate a satisfy command for the given dependencies.
@@ -421,20 +443,16 @@ fn newest_version(output: &str) -> Option<Version> {
         .max()
 }
 
-/// Arguments for apt to satisfy dependencies.
-///
-/// Without strict pinning, apt uses repositories with a lower priority for
-/// versions that aren't available elsewhere. Versions of apt that don't know the
-/// option ignore it.
-fn satisfy_args(deps: &[SatisfyEntry], phase: SatisfyPhase) -> Vec<String> {
-    let mut args = vec![
-        "satisfy".to_string(),
-        "-o".to_string(),
-        "APT::Solver::Strict-Pinning=false".to_string(),
-    ];
-    args.extend(phase.flag().map(str::to_string));
-    args.extend(deps.iter().map(SatisfyEntry::apt_arg));
-    args
+/// Download and then install packages, with the extra arguments that apt needs.
+fn satisfy_phases(run: impl Fn(SatisfyPhase, &[&str]) -> Result<(), Error>) -> Result<(), Error> {
+    let Err(e) = run(SatisfyPhase::Download, &[]) else {
+        return run(SatisfyPhase::Install, &[]);
+    };
+    // Only repositories with a lower priority may have the right versions.
+    if run(SatisfyPhase::Download, ANY_PRIORITY).is_err() {
+        return Err(e);
+    }
+    run(SatisfyPhase::Install, ANY_PRIORITY)
 }
 
 /// Find simple Debian dependencies for the given paths.
@@ -877,22 +895,51 @@ mod tests {
         assert_eq!(SatisfyPhase::Both.flag(), None);
     }
 
+    fn apt_error(retcode: i32) -> Error {
+        Error::Unidentified {
+            retcode,
+            args: vec![],
+            lines: vec![],
+            secondary: None,
+        }
+    }
+
+    /// Run all phases, with an apt that fails for the given number of calls.
+    fn run_phases(failures: usize) -> (Option<i32>, Vec<(SatisfyPhase, bool)>) {
+        let calls = std::cell::RefCell::new(vec![]);
+        let result = satisfy_phases(|phase, extra_args| {
+            let mut calls = calls.borrow_mut();
+            calls.push((phase, extra_args == ANY_PRIORITY));
+            if calls.len() <= failures {
+                return Err(apt_error(calls.len() as i32));
+            }
+            Ok(())
+        });
+        let retcode = match result {
+            Err(Error::Unidentified { retcode, .. }) => Some(retcode),
+            _ => None,
+        };
+        (retcode, calls.into_inner())
+    }
+
     #[test]
-    fn test_satisfy_args() {
+    fn test_satisfy_phases() {
+        use SatisfyPhase::{Download, Install};
         assert_eq!(
-            vec![
-                "satisfy",
-                "-o",
-                "APT::Solver::Strict-Pinning=false",
-                "--download-only",
-                "r-cran-rjags (>= 1:5-5-0)",
-            ],
-            satisfy_args(
-                &[SatisfyEntry::Required(
-                    "r-cran-rjags (>= 1:5-5-0)".to_string()
-                )],
-                SatisfyPhase::Download
-            )
+            (None, vec![(Download, false), (Install, false)]),
+            run_phases(0)
+        );
+        assert_eq!(
+            (
+                None,
+                vec![(Download, false), (Download, true), (Install, true)]
+            ),
+            run_phases(1)
+        );
+        // The first error is the one for the preferred versions.
+        assert_eq!(
+            (Some(1), vec![(Download, false), (Download, true)]),
+            run_phases(2)
         );
     }
 
