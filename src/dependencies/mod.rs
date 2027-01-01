@@ -44,7 +44,7 @@ pub mod xml;
 ///
 /// This represents a dependency on an executable binary command that
 /// must be available in the PATH.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryDependency {
     /// Name of the binary executable
     binary_name: String,
@@ -445,7 +445,7 @@ impl crate::upstream::FindUpstream for CargoCrateDependency {
 ///
 /// This represents a dependency on a library that can be found
 /// and configured using the pkg-config system.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PkgConfigDependency {
     /// Name of the pkg-config module
     module: String,
@@ -725,7 +725,7 @@ impl ToDependency for buildlog_consultant::problems::common::MissingFile {
 ///
 /// This represents a dependency on a C header file that must
 /// be available in the system include paths.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CHeaderDependency {
     /// Name of the C header file
     header: String,
@@ -1559,7 +1559,7 @@ impl ToDependency for buildlog_consultant::problems::common::DhAddonLoadFailure 
 ///
 /// This represents a dependency on a shared library that can be linked
 /// against using the -l flag with the linker.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryDependency {
     /// Name of the library (without the lib prefix)
     library: String,
