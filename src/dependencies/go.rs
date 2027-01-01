@@ -105,6 +105,7 @@ mod tests {
         let lookup = |package: &str| {
             GoPackageDependency::simple(package)
                 .try_into_debian_dependency(&apt)
+                .unwrap()
                 .map(|deps| {
                     deps.iter()
                         .map(|dep| dep.relation_string())
@@ -216,7 +217,8 @@ impl crate::dependencies::debian::IntoDebianDependency for GoPackageDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
-    ) -> std::option::Option<std::vec::Vec<crate::dependencies::debian::DebianDependency>> {
+    ) -> Result<Option<Vec<crate::dependencies::debian::DebianDependency>>, crate::debian::apt::Error>
+    {
         use crate::dependencies::debian::DebianDependency;
 
         let find = |package: &str| {
@@ -228,28 +230,32 @@ impl crate::dependencies::debian::IntoDebianDependency for GoPackageDependency {
                 true,
                 false,
             )
-            .unwrap()
         };
 
-        let names = find(&self.package);
+        let names = find(&self.package)?;
         if !names.is_empty() {
-            return Some(names.iter().map(|n| DebianDependency::new(n)).collect());
+            return Ok(Some(
+                names.iter().map(|n| DebianDependency::new(n)).collect(),
+            ));
         }
 
         // Go also finds example.org/foo/v2 in example.org/foo if the go.mod there is for v2.
-        let (_, module, major, subpackage) =
-            lazy_regex::regex_captures!(r"^(.+?)/v([2-9]|[1-9][0-9]+)(/.*)?$", &self.package)?;
+        let Some((_, module, major, subpackage)) =
+            lazy_regex::regex_captures!(r"^(.+?)/v([2-9]|[1-9][0-9]+)(/.*)?$", &self.package)
+        else {
+            return Ok(None);
+        };
         let min_version = format!("{}~", major).parse().unwrap();
-        let names = find(&format!("{}{}", module, subpackage));
+        let names = find(&format!("{}{}", module, subpackage))?;
         if names.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(
+        Ok(Some(
             names
                 .iter()
                 .map(|n| DebianDependency::new_with_min_version(n, &min_version))
                 .collect(),
-        )
+        ))
     }
 }
 
@@ -486,18 +492,19 @@ impl crate::dependencies::debian::IntoDebianDependency for GoDependency {
     fn try_into_debian_dependency(
         &self,
         _apt: &crate::debian::apt::AptManager,
-    ) -> std::option::Option<std::vec::Vec<crate::dependencies::debian::DebianDependency>> {
+    ) -> Result<Option<Vec<crate::dependencies::debian::DebianDependency>>, crate::debian::apt::Error>
+    {
         if let Some(version) = &self.version {
-            Some(vec![
+            Ok(Some(vec![
                 crate::dependencies::debian::DebianDependency::new_with_min_version(
                     "golang-go",
                     &version.parse().unwrap(),
                 ),
-            ])
+            ]))
         } else {
-            Some(vec![crate::dependencies::debian::DebianDependency::new(
-                "golang-go",
-            )])
+            Ok(Some(vec![
+                crate::dependencies::debian::DebianDependency::new("golang-go"),
+            ]))
         }
     }
 }
