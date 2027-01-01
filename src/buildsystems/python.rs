@@ -893,15 +893,6 @@ impl BuildSystem for SetupPy {
         }
 
         if let Some(pyproject_toml) = self.pyproject.as_ref() {
-            if let Some(build_system) = pyproject_toml.build_system.as_ref() {
-                for require in &build_system.requires {
-                    ret.push((
-                        DependencyCategory::Build,
-                        Box::new(PythonPackageDependency::from(require.clone())),
-                    ));
-                }
-            }
-
             if let Some(dependencies) = pyproject_toml
                 .project
                 .as_ref()
@@ -1088,6 +1079,67 @@ mod tests {
     fn setuptools_available() -> bool {
         pyo3::Python::initialize();
         Python::attach(|py| py.import("setuptools").is_ok())
+    }
+
+    #[test]
+    fn test_pyproject_declared_dependencies() {
+        pyo3::Python::initialize();
+
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path();
+        fs::write(
+            path.join("pyproject.toml"),
+            r#"
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "example"
+version = "1.0"
+requires-python = ">=3.9"
+dependencies = ["requests"]
+
+[project.optional-dependencies]
+docs = ["sphinx"]
+"#,
+        )
+        .unwrap();
+
+        let setup_py = SetupPy::new(path);
+        let session = crate::session::plain::PlainSession::new();
+        let deps = setup_py
+            .get_declared_dependencies(&session, None)
+            .unwrap()
+            .into_iter()
+            .map(|(category, dep)| {
+                if let Some(pkg) = dep.as_any().downcast_ref::<PythonPackageDependency>() {
+                    (category, dep.family(), pkg.package())
+                } else if let Some(py) = dep.as_any().downcast_ref::<PythonDependency>() {
+                    (
+                        category,
+                        dep.family(),
+                        py.min_version.clone().unwrap_or_default(),
+                    )
+                } else {
+                    panic!("unexpected dependency: {:?}", dep);
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            deps,
+            vec![
+                (DependencyCategory::Build, "python-package", "setuptools".to_string()),
+                (DependencyCategory::Build, "python-package", "wheel".to_string()),
+                (DependencyCategory::Universal, "python-package", "requests".to_string()),
+                (
+                    DependencyCategory::RuntimeExtra("docs".to_string()),
+                    "python-package",
+                    "sphinx".to_string(),
+                ),
+                (DependencyCategory::Universal, "python", "3.9".to_string()),
+            ]
+        );
     }
 
     #[test]
