@@ -6,6 +6,7 @@
 //! against the keys a repository is trusted with via its `Signed-By` field (or
 //! APT's default trusted keyrings), returning the verified payload.
 
+use crate::session::Session;
 use apt_sources::signature::Signature;
 use sequoia_openpgp::anyhow;
 use sequoia_openpgp::cert::CertParser;
@@ -16,7 +17,7 @@ use sequoia_openpgp::parse::Parse;
 use sequoia_openpgp::policy::StandardPolicy;
 use sequoia_openpgp::{Cert, KeyHandle};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Error verifying an APT Release signature.
 #[derive(Debug)]
@@ -107,12 +108,27 @@ pub fn trusted_certs(
 /// Reads keyrings directly via [`std::fs`], suitable when APT's configuration
 /// lives on the local machine (as opposed to inside a session).
 pub fn trusted_certs_host(signature: Option<&Signature>) -> Result<Vec<Cert>, Error> {
+    trusted_certs_in(signature, |path| path.to_path_buf())
+}
+
+/// Resolve trusted certificates from the filesystem of a session.
+pub fn trusted_certs_session(
+    signature: Option<&Signature>,
+    session: &dyn Session,
+) -> Result<Vec<Cert>, Error> {
+    trusted_certs_in(signature, |path| session.external_path(path))
+}
+
+fn trusted_certs_in(
+    signature: Option<&Signature>,
+    external_path: impl Fn(&Path) -> PathBuf,
+) -> Result<Vec<Cert>, Error> {
     trusted_certs(
         signature,
-        |path| std::fs::read(path),
+        |path| std::fs::read(external_path(path)),
         |dir| {
-            std::fs::read_dir(dir)?
-                .map(|entry| entry.map(|e| e.path()))
+            std::fs::read_dir(external_path(dir))?
+                .map(|entry| entry.map(|e| dir.join(e.file_name())))
                 .collect()
         },
     )
@@ -332,6 +348,19 @@ mod tests {
             |_| panic!("should not list dirs for a key path"),
         )
         .unwrap();
+        assert_eq!(certs.len(), 1);
+        assert_eq!(certs[0].fingerprint(), cert.fingerprint());
+    }
+
+    #[test]
+    fn test_trusted_certs_default_keyring_dir_in_session() {
+        let (cert, _) = CertBuilder::new().add_signing_subkey().generate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let external_path = |path: &Path| root.path().join(path.strip_prefix("/").unwrap());
+        let dir = external_path(Path::new(DEFAULT_TRUSTED_KEYRING_DIR));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("test.asc"), armored_cert(&cert)).unwrap();
+        let certs = trusted_certs_in(None, external_path).unwrap();
         assert_eq!(certs.len(), 1);
         assert_eq!(certs[0].fingerprint(), cert.fingerprint());
     }

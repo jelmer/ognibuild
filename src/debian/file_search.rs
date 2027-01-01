@@ -376,19 +376,8 @@ impl RemoteContentsFileSearcher {
         let lists = AptListsDir::new(session.external_path(Path::new("/var/lib/apt/lists")));
         let fetcher = Fetcher::with_user_cache_dir()?;
         let load_url = |url: &url::Url| load_url_from(&[&lists, &fetcher], url);
-        // Keyrings referenced by Signed-By (and APT's default trusted keyrings)
-        // live inside the session, so resolve their paths through the session's
-        // filesystem before reading them.
         let resolve_certs = |signature: Option<&apt_sources::signature::Signature>| {
-            crate::debian::apt::verify::trusted_certs(
-                signature,
-                |path| std::fs::read(session.external_path(path)),
-                |dir| {
-                    std::fs::read_dir(session.external_path(dir))?
-                        .map(|entry| entry.map(|e| e.path()))
-                        .collect()
-                },
-            )
+            crate::debian::apt::verify::trusted_certs_session(signature, session)
         };
         let urls = contents_urls_from_sources(&repositories, &arch, load_url, resolve_certs);
         self.load_urls(urls, load_url, false)
