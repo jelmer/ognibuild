@@ -96,7 +96,7 @@ impl BuildSystem for Waf {
         self.setup(session, installer)?;
         let dc = crate::dist_catcher::DistCatcher::default(
             &session.external_path(std::path::Path::new(".")),
-        );
+        )?;
         session
             .command(vec!["./waf", "dist"])
             .quiet(quiet)
