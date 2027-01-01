@@ -44,10 +44,12 @@ fn r_version_to_debian_like(
         upstream_version.push(separators.next().unwrap_or('.'));
         upstream_version.push_str(&component.to_string());
     }
+    // Debian takes what follows the last - as the revision, so add one.
+    let debian_revision = upstream_version.contains('-').then(|| "0".to_string());
     debversion::Version {
         epoch: packaged.epoch,
         upstream_version,
-        debian_revision: None,
+        debian_revision,
     }
 }
 
@@ -339,7 +341,10 @@ pub fn cran(session: &dyn Session) -> RResolver<'_> {
 
 impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::MissingRPackage {
     fn to_dependency(&self) -> Option<Box<dyn Dependency>> {
-        Some(Box::new(RPackageDependency::simple(&self.package)))
+        Some(Box::new(RPackageDependency::new(
+            &self.package,
+            self.minimum_version.as_deref(),
+        )))
     }
 }
 
@@ -424,6 +429,21 @@ mod tests {
     }
 
     #[test]
+    fn test_missing_r_package_minimum_version_to_dependency() {
+        use crate::buildlog::ToDependency;
+        let problem = buildlog_consultant::problems::common::MissingRPackage {
+            package: "rjags".to_string(),
+            minimum_version: Some("5.5".to_string()),
+        };
+        let dependency = problem.to_dependency().unwrap();
+        let dependency = dependency
+            .as_any()
+            .downcast_ref::<RPackageDependency>()
+            .unwrap();
+        assert_eq!("rjags (>= 5.5)", dependency.0.to_string());
+    }
+
+    #[test]
     fn test_missing_r_package_to_dependency() {
         let problem = buildlog_consultant::problems::common::MissingRPackage {
             package: "dplyr".to_string(),
@@ -495,14 +515,34 @@ mod tests {
     #[test]
     fn test_r_version_to_debian_like() {
         for (r, packaged, expected) in [
-            ("7.3.60", "7.3-66-1", "7.3-60"),
-            ("7.3-60", "7.3-66-1", "7.3-60"),
+            ("7.3.60", "7.3-66-1", "7.3-60-0"),
+            ("7.3-60", "7.3-66-1", "7.3-60-0"),
             ("1.1-0", "1.1.7-1", "1.1.0"),
-            ("3.0.1.2", "3.1-2+dfsg-1", "3.0-1.2"),
+            ("3.0.1.2", "3.1-2+dfsg-1", "3.0-1.2-0"),
+            ("5.5", "1:5-4-1", "1:5-5-0"),
             ("1.8", "2:1.8-12-1", "2:1.8"),
         ] {
             let debian = r_version_to_debian_like(&r.parse().unwrap(), &packaged.parse().unwrap());
             assert_eq!(expected, debian.to_string());
+        }
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_r_version_to_debian_like_order() {
+        for (r, packaged, satisfied) in [
+            ("5.5", "1:5-4-1", false),
+            ("5.5", "1:5-5-1", true),
+            ("5.5", "1:5-6-1~fresh1", true),
+            ("7.3-66", "7.3-65-1", false),
+        ] {
+            let packaged: debversion::Version = packaged.parse().unwrap();
+            let minimum: debversion::Version =
+                r_version_to_debian_like(&r.parse().unwrap(), &packaged)
+                    .to_string()
+                    .parse()
+                    .unwrap();
+            assert_eq!(satisfied, packaged >= minimum, "{packaged} >= {minimum}");
         }
     }
 
