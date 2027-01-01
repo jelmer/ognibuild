@@ -120,7 +120,7 @@ impl BuildSystem for Gem {
         if gemfiles.len() > 1 {
             log::warn!("More than one gemfile. Trying the first?");
         }
-        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")));
+        let dc = crate::dist_catcher::DistCatcher::default(&session.external_path(Path::new(".")))?;
         session
             .command(vec![
                 guaranteed_which(session, installer, "gem2tgz")?
