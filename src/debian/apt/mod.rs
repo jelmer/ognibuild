@@ -346,11 +346,7 @@ impl<'a> AptManager<'a> {
     /// * `deps` - List of dependencies to satisfy (required or conflicts)
     /// * `phase` - Which apt phase(s) to run
     pub fn satisfy_phase(&self, deps: Vec<SatisfyEntry>, phase: SatisfyPhase) -> Result<(), Error> {
-        let mut args = vec!["satisfy".to_string()];
-        if let Some(flag) = phase.flag() {
-            args.push(flag.to_string());
-        }
-        args.extend(deps.iter().map(SatisfyEntry::apt_arg));
+        let args = satisfy_args(&deps, phase);
         self.run_apt(args.iter().map(|s| s.as_str()).collect())
     }
 
@@ -423,6 +419,22 @@ fn newest_version(output: &str) -> Option<Version> {
         .lines()
         .filter_map(|line| line.split('|').nth(1)?.trim().parse().ok())
         .max()
+}
+
+/// Arguments for apt to satisfy dependencies.
+///
+/// Without strict pinning, apt uses repositories with a lower priority for
+/// versions that aren't available elsewhere. Versions of apt that don't know the
+/// option ignore it.
+fn satisfy_args(deps: &[SatisfyEntry], phase: SatisfyPhase) -> Vec<String> {
+    let mut args = vec![
+        "satisfy".to_string(),
+        "-o".to_string(),
+        "APT::Solver::Strict-Pinning=false".to_string(),
+    ];
+    args.extend(phase.flag().map(str::to_string));
+    args.extend(deps.iter().map(SatisfyEntry::apt_arg));
+    args
 }
 
 /// Find simple Debian dependencies for the given paths.
@@ -863,6 +875,25 @@ mod tests {
         assert_eq!(SatisfyPhase::Download.flag(), Some("--download-only"));
         assert_eq!(SatisfyPhase::Install.flag(), Some("--no-download"));
         assert_eq!(SatisfyPhase::Both.flag(), None);
+    }
+
+    #[test]
+    fn test_satisfy_args() {
+        assert_eq!(
+            vec![
+                "satisfy",
+                "-o",
+                "APT::Solver::Strict-Pinning=false",
+                "--download-only",
+                "r-cran-rjags (>= 1:5-5-0)",
+            ],
+            satisfy_args(
+                &[SatisfyEntry::Required(
+                    "r-cran-rjags (>= 1:5-5-0)".to_string()
+                )],
+                SatisfyPhase::Download
+            )
+        );
     }
 
     #[test]
