@@ -191,8 +191,12 @@ fn explain_missing_deps(
     }
     let missing = deps
         .iter()
-        .filter(|dep| !dep.present(session))
-        .collect::<Vec<_>>();
+        .filter_map(|dep| match dep.present(session) {
+            Ok(true) => None,
+            Ok(false) => Some(Ok(dep)),
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if missing.is_empty() {
         return Ok(vec![]);
     }
