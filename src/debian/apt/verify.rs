@@ -144,14 +144,8 @@ impl VerificationHelper for Helper {
     }
 }
 
-/// Verify a clearsigned `InRelease` message against trusted certificates.
-///
-/// Returns the verified payload (the Release file body). The returned bytes are
-/// the signed payload as recovered by the verifier, which is what must be
-/// parsed -- never the raw input.
-pub fn verify_clearsigned(signed: &[u8], certs: Vec<Cert>) -> Result<Vec<u8>, Error> {
+fn read_clearsigned(signed: &[u8], helper: impl VerificationHelper) -> Result<Vec<u8>, Error> {
     let policy = StandardPolicy::new();
-    let helper = Helper { certs };
     let mut verifier = VerifierBuilder::from_bytes(signed)
         .and_then(|b| b.with_policy(&policy, None, helper))
         .map_err(Error::Verification)?;
@@ -160,6 +154,34 @@ pub fn verify_clearsigned(signed: &[u8], certs: Vec<Cert>) -> Result<Vec<u8>, Er
         .read_to_end(&mut payload)
         .map_err(|e| Error::Verification(anyhow::Error::from(e)))?;
     Ok(payload)
+}
+
+/// Verify a clearsigned `InRelease` message against trusted certificates.
+///
+/// Returns the verified payload (the Release file body). The returned bytes are
+/// the signed payload as recovered by the verifier, which is what must be
+/// parsed -- never the raw input.
+pub fn verify_clearsigned(signed: &[u8], certs: Vec<Cert>) -> Result<Vec<u8>, Error> {
+    read_clearsigned(signed, Helper { certs })
+}
+
+struct AcceptAll;
+
+impl VerificationHelper for AcceptAll {
+    fn get_certs(&mut self, _ids: &[KeyHandle]) -> sequoia_openpgp::Result<Vec<Cert>> {
+        Ok(vec![])
+    }
+
+    fn check(&mut self, _structure: MessageStructure) -> sequoia_openpgp::Result<()> {
+        Ok(())
+    }
+}
+
+/// Extract the payload of a clearsigned message without verifying it.
+///
+/// Only for repositories that the user has marked as trusted.
+pub fn read_clearsigned_unverified(signed: &[u8]) -> Result<Vec<u8>, Error> {
+    read_clearsigned(signed, AcceptAll)
 }
 
 /// Verify a `Release` file against its detached `Release.gpg` signature.
