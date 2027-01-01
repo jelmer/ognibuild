@@ -51,11 +51,9 @@ impl crate::dependencies::debian::IntoDebianDependency for NodePackageDependency
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
+        // Copies in another package's node_modules directory are left out,
+        // since only that package can load them.
         let paths = vec![
-            format!(
-                "/usr/share/nodejs/.*/node_modules/{}/package\\.json",
-                regex::escape(&self.package)
-            ),
             format!(
                 "/usr/lib/nodejs/{}/package\\.json",
                 regex::escape(&self.package)
@@ -166,11 +164,9 @@ impl crate::dependencies::debian::IntoDebianDependency for NodeModuleDependency 
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> Option<Vec<super::debian::DebianDependency>> {
+        // Copies in another package's node_modules directory are left out,
+        // since only that package can load them.
         let paths = vec![
-            format!(
-                "/usr/share/nodejs/.*/node_modules/{}/package\\.json",
-                regex::escape(&self.module)
-            ),
             format!(
                 "/usr/lib/nodejs/{}/package\\.json",
                 regex::escape(&self.module)
