@@ -69,6 +69,7 @@ pub fn problem_to_dependency(problem: &dyn Problem) -> Option<Box<dyn Dependency
     try_problem_to_dependency!(problem, MissingRubyFile);
     try_problem_to_dependency!(problem, MissingSprocketsFile);
     try_problem_to_dependency!(problem, CMakeFilesMissing);
+    try_problem_to_dependency!(problem, MissingCMakeConfig);
     try_problem_to_dependency!(problem, MissingMavenArtifacts);
     try_problem_to_dependency!(problem, MissingGnomeCommonDependency);
     try_problem_to_dependency!(problem, MissingQtModules);
