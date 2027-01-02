@@ -857,6 +857,30 @@ impl crate::dependencies::debian::IntoDebianDependency for PythonPackageDependen
     }
 }
 
+/// Regular expressions for the paths of the metadata of a Python package.
+#[cfg(feature = "debian")]
+fn python_package_path_regexes(
+    package: &str,
+    python_version: Option<PythonVersion>,
+) -> Vec<String> {
+    let regex = |directory: &str| {
+        format!(
+            "/usr/lib/{directory}/dist\\-packages/{}-.*\\.(dist|egg)\\-info",
+            regex::escape(&package.replace('-', "_"))
+        )
+    };
+    let pypy_regex = regex("pypy");
+    let cpython2_regex = regex("python2\\.[0-9]");
+    let python3_regex = regex("python3");
+    match python_version {
+        Some(PythonVersion::PyPy) => vec![pypy_regex],
+        Some(PythonVersion::CPython2) => vec![cpython2_regex],
+        // In Debian, these share their packages.
+        Some(PythonVersion::CPython3) | Some(PythonVersion::PyPy3) => vec![python3_regex],
+        None => vec![python3_regex, cpython2_regex, pypy_regex],
+    }
+}
+
 #[cfg(feature = "debian")]
 fn get_package_for_python_package(
     apt_mgr: &AptManager,
@@ -864,25 +888,7 @@ fn get_package_for_python_package(
     python_version: Option<PythonVersion>,
     version_or_url: Option<&pep508_rs::VersionOrUrl>,
 ) -> Vec<DebianDependency> {
-    let pypy_regex = format!(
-        "/usr/lib/pypy/dist\\-packages/{}-.*\\.(dist|egg)\\-info",
-        regex::escape(&package.replace('-', "_"))
-    );
-    let cpython2_regex = format!(
-        "/usr/lib/python2\\.[0-9]/dist\\-packages/{}-.*\\.(dist|egg)\\-info",
-        regex::escape(&package.replace('-', "_"))
-    );
-    let cpython3_regex = format!(
-        "/usr/lib/python3/dist\\-packages/{}-.*\\.(dist|egg)\\-info",
-        regex::escape(&package.replace('-', "_"))
-    );
-    let paths = match python_version {
-        Some(PythonVersion::PyPy) => vec![pypy_regex],
-        Some(PythonVersion::CPython2) => vec![cpython2_regex],
-        Some(PythonVersion::CPython3) => vec![cpython3_regex],
-        None => vec![cpython3_regex, cpython2_regex, pypy_regex],
-        _ => unimplemented!(),
-    };
+    let paths = python_package_path_regexes(package, python_version);
     let names = apt_mgr
         .get_packages_for_paths(paths.iter().map(|x| x.as_str()).collect(), true, true)
         .unwrap();
@@ -1487,6 +1493,26 @@ impl crate::dependencies::debian::IntoDebianDependency for PythonDependency {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_python_package_path_regexes() {
+        let python3 = r"/usr/lib/python3/dist\-packages/foo_bar-.*\.(dist|egg)\-info";
+        for version in [PythonVersion::CPython3, PythonVersion::PyPy3] {
+            assert_eq!(
+                python_package_path_regexes("foo-bar", Some(version)),
+                vec![python3]
+            );
+        }
+        assert_eq!(
+            python_package_path_regexes("foo-bar", None),
+            vec![
+                python3,
+                r"/usr/lib/python2\.[0-9]/dist\-packages/foo_bar-.*\.(dist|egg)\-info",
+                r"/usr/lib/pypy/dist\-packages/foo_bar-.*\.(dist|egg)\-info",
+            ]
+        );
+    }
 
     /// A directory holding the metadata of an installed `demo` 1.5.
     fn site_with_demo() -> tempfile::TempDir {
