@@ -549,6 +549,7 @@ pub fn dependency_to_possible_deb_dependencies(
     try_into_debian_dependency!(apt, dep, crate::dependencies::xml::XmlEntityDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::SprocketsFileDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::CMakeFileDependency);
+    try_into_debian_dependency!(apt, dep, crate::dependencies::CMakeConfigDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::MavenArtifactDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::GnomeCommonDependency);
     try_into_debian_dependency!(apt, dep, crate::dependencies::QtModuleDependency);

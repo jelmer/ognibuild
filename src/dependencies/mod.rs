@@ -2004,23 +2004,57 @@ impl Dependency for CMakeFileDependency {
 
 inventory::submit! { DependencyFamily::new::<CMakeFileDependency>("cmakefile") }
 
+/// Find the Debian packages that ship one of a set of CMake files.
+#[cfg(feature = "debian")]
+fn cmake_files_to_debian_dependencies(
+    apt: &crate::debian::apt::AptManager,
+    filenames: &[String],
+    version: Option<&str>,
+) -> Vec<crate::dependencies::debian::DebianDependency> {
+    use crate::dependencies::debian::DebianDependency;
+    let paths = filenames
+        .iter()
+        .map(|f| cmake_file_regex(f))
+        .collect::<Vec<_>>();
+    let names = apt
+        .get_packages_for_paths(paths.iter().map(|x| x.as_str()).collect(), true, false)
+        .unwrap();
+    // CMake versions can be ranges, such as "1.2...3.0"
+    let minimum = version.map(|v| v.split_once("...").map_or(v, |(lower, _)| lower));
+    let version = minimum.and_then(|v| {
+        v.parse::<debversion::Version>()
+            .map_err(|e| log::warn!("Ignoring CMake version {v:?} that Debian can't express: {e}"))
+            .ok()
+    });
+    names
+        .iter()
+        .map(|name| match &version {
+            Some(version) => DebianDependency::new_with_min_version(name, version),
+            None => DebianDependency::simple(name),
+        })
+        .collect()
+}
+
+/// Regular expression for the places where CMake looks for a file.
+#[cfg(feature = "debian")]
+fn cmake_file_regex(filename: &str) -> String {
+    format!(
+        "/usr/(lib|share)/(.*/)?cmake/(.*/)?{}",
+        regex::escape(filename)
+    )
+}
+
 #[cfg(feature = "debian")]
 impl crate::dependencies::debian::IntoDebianDependency for CMakeFileDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> std::option::Option<std::vec::Vec<crate::dependencies::debian::DebianDependency>> {
-        let paths = vec![
-            format!("/usr/lib/.*/cmake/.*/{}", regex::escape(&self.filename)),
-            format!("/usr/share/.*/cmake/{}", regex::escape(&self.filename)),
-        ];
-        Some(
-            apt.get_packages_for_paths(paths.iter().map(|x| x.as_str()).collect(), true, false)
-                .unwrap()
-                .iter()
-                .map(|p| crate::dependencies::debian::DebianDependency::simple(p.as_str()))
-                .collect(),
-        )
+        Some(cmake_files_to_debian_dependencies(
+            apt,
+            std::slice::from_ref(&self.filename),
+            self.version.as_deref(),
+        ))
     }
 }
 
@@ -2028,6 +2062,78 @@ impl ToDependency for buildlog_consultant::problems::common::CMakeFilesMissing {
     fn to_dependency(&self) -> Option<Box<dyn Dependency>> {
         Some(Box::new(CMakeFileDependency::new(
             &self.filenames[0],
+            self.version.as_deref(),
+        )))
+    }
+}
+
+/// Dependency on a CMake package that comes with its own configuration file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CMakeConfigDependency {
+    /// Name that is passed to find_package()
+    name: String,
+    /// Minimum version
+    version: Option<String>,
+}
+
+impl CMakeConfigDependency {
+    /// Create a dependency on a CMake package.
+    pub fn new(name: &str, version: Option<&str>) -> Self {
+        Self {
+            name: name.to_string(),
+            version: version.map(|s| s.to_string()),
+        }
+    }
+
+    /// Names that find_package() accepts for the configuration file.
+    #[cfg(feature = "debian")]
+    fn filenames(&self) -> [String; 2] {
+        [
+            format!("{}Config.cmake", self.name),
+            format!("{}-config.cmake", self.name.to_lowercase()),
+        ]
+    }
+}
+
+impl Dependency for CMakeConfigDependency {
+    fn family(&self) -> &'static str {
+        "cmake-config"
+    }
+
+    // TODO(jelmer): Ask cmake whether it can find the package.
+    fn present(&self, _session: &dyn Session) -> bool {
+        false
+    }
+
+    fn project_present(&self, _session: &dyn Session) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+inventory::submit! { DependencyFamily::new::<CMakeConfigDependency>("cmake-config") }
+
+#[cfg(feature = "debian")]
+impl crate::dependencies::debian::IntoDebianDependency for CMakeConfigDependency {
+    fn try_into_debian_dependency(
+        &self,
+        apt: &crate::debian::apt::AptManager,
+    ) -> std::option::Option<std::vec::Vec<crate::dependencies::debian::DebianDependency>> {
+        Some(cmake_files_to_debian_dependencies(
+            apt,
+            &self.filenames(),
+            self.version.as_deref(),
+        ))
+    }
+}
+
+impl ToDependency for buildlog_consultant::problems::common::MissingCMakeConfig {
+    fn to_dependency(&self) -> Option<Box<dyn Dependency>> {
+        Some(Box::new(CMakeConfigDependency::new(
+            &self.name,
             self.version.as_deref(),
         )))
     }
@@ -2897,6 +3003,64 @@ impl ToDependency for buildlog_consultant::problems::common::MissingXfceDependen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "debian")]
+    fn cmake_debian_dependencies(problem: &dyn buildlog_consultant::Problem) -> Vec<String> {
+        let session = crate::session::plain::PlainSession::new();
+        let apt = crate::debian::apt::AptManager::new(&session, None);
+        let db = [
+            (
+                "/usr/share/ECM/cmake/ECMConfig.cmake",
+                "extra-cmake-modules",
+            ),
+            (
+                "/usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config.cmake",
+                "libfmt-dev",
+            ),
+            ("/usr/lib/cmake/Catch2/Catch2Config.cmake", "catch2"),
+            ("/usr/share/cmake/MyECM/MyECMConfig.cmake", "other"),
+        ]
+        .into_iter()
+        .map(|(path, package)| (std::path::PathBuf::from(path), package.to_string()))
+        .collect();
+        apt.set_searchers(vec![Box::new(
+            crate::debian::file_search::MemoryAptSearcher::new(db),
+        )]);
+        let dep = crate::buildlog::problem_to_dependency(problem).unwrap();
+        crate::debian::apt::dependency_to_possible_deb_dependencies(&apt, dep.as_ref())
+            .iter()
+            .map(|d| d.relation_string())
+            .collect()
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_missing_cmake_config_to_debian() {
+        use buildlog_consultant::problems::common::MissingCMakeConfig;
+        for (name, version, expected) in [
+            ("ECM", Some("6.33.0"), "extra-cmake-modules (>= 6.33.0)"),
+            ("ECM", Some("6.0...7.0"), "extra-cmake-modules (>= 6.0)"),
+            ("ECM", Some("not a version"), "extra-cmake-modules"),
+            ("FMT", None, "libfmt-dev"),
+            ("Catch2", None, "catch2"),
+        ] {
+            let problem = MissingCMakeConfig {
+                name: name.to_string(),
+                version: version.map(|v| v.to_string()),
+            };
+            assert_eq!(cmake_debian_dependencies(&problem), vec![expected]);
+        }
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_cmake_files_missing_to_debian() {
+        let problem = buildlog_consultant::problems::common::CMakeFilesMissing {
+            filenames: vec!["Catch2Config.cmake".to_string()],
+            version: Some("3.1".to_string()),
+        };
+        assert_eq!(cmake_debian_dependencies(&problem), vec!["catch2 (>= 3.1)"]);
+    }
 
     #[test]
     fn test_unknown_binary_does_not_map() {
