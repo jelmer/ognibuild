@@ -693,7 +693,9 @@ lazy_static::lazy_static! {
     /// This provides a mapping of common file paths to their providing packages.
     pub static ref GENERATED_FILE_SEARCHER: GeneratedFileSearcher = GeneratedFileSearcher::new(vec![
         (PathBuf::from("/etc/locale.gen"), "locales".to_string()),
-        // Alternative
+        // Alternatives
+        (PathBuf::from("/usr/bin/cc"), "gcc".to_string()),
+        (PathBuf::from("/usr/bin/c++"), "g++".to_string()),
         (PathBuf::from("/usr/bin/rst2html"), "python3-docutils".to_string()),
         // aclocal is a symlink to aclocal-1.XY
         (PathBuf::from("/usr/bin/aclocal"), "automake".to_string()),
@@ -924,6 +926,12 @@ mod tests {
                 .search_files(Path::new("/usr/bin/rst2html"), false)
                 .collect::<Vec<String>>(),
             vec!["python3-docutils"]
+        );
+        assert_eq!(
+            searchers
+                .search_files(Path::new("/usr/bin/c++"), false)
+                .collect::<Vec<String>>(),
+            vec!["g++"]
         );
     }
 
