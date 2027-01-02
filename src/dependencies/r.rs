@@ -313,7 +313,10 @@ pub fn cran(session: &dyn Session) -> RResolver<'_> {
 
 impl crate::buildlog::ToDependency for buildlog_consultant::problems::common::MissingRPackage {
     fn to_dependency(&self) -> Option<Box<dyn Dependency>> {
-        Some(Box::new(RPackageDependency::simple(&self.package)))
+        Some(Box::new(RPackageDependency::new(
+            &self.package,
+            self.minimum_version.as_deref(),
+        )))
     }
 }
 
@@ -395,6 +398,21 @@ mod tests {
         let dependency = RPackageDependency::simple("dplyr");
         let any_dep = dependency.as_any();
         assert!(any_dep.downcast_ref::<RPackageDependency>().is_some());
+    }
+
+    #[test]
+    fn test_missing_r_package_minimum_version_to_dependency() {
+        use crate::buildlog::ToDependency;
+        let problem = buildlog_consultant::problems::common::MissingRPackage {
+            package: "rjags".to_string(),
+            minimum_version: Some("5.5".to_string()),
+        };
+        let dependency = problem.to_dependency().unwrap();
+        let dependency = dependency
+            .as_any()
+            .downcast_ref::<RPackageDependency>()
+            .unwrap();
+        assert_eq!("rjags (>= 5.5)", dependency.0.to_string());
     }
 
     #[test]
