@@ -2178,39 +2178,40 @@ impl Dependency for MavenArtifactDependency {
 inventory::submit! { DependencyFamily::new::<MavenArtifactDependency>("maven-artifact") }
 
 #[cfg(feature = "debian")]
+impl MavenArtifactDependency {
+    /// Get the path of the artifact in Debian, and whether that is a regular
+    /// expression.
+    fn debian_path(&self) -> (String, bool) {
+        let group_id = self.group_id.replace('.', "/");
+        let artifact_id = &self.artifact_id;
+        let kind = self.kind.clone().unwrap_or_default();
+        if let Some(version) = self.version.as_ref() {
+            return (
+                format!(
+                    "/usr/share/maven-repo/{group_id}/{artifact_id}/{version}/{artifact_id}-{version}.{kind}"
+                ),
+                false,
+            );
+        }
+        let group_id = regex::escape(&group_id);
+        let artifact_id = regex::escape(artifact_id);
+        (
+            format!("^/usr/share/maven\\-repo/{group_id}/{artifact_id}/[^/]+/{artifact_id}-[^/]+\\.{kind}$"),
+            true,
+        )
+    }
+}
+
+#[cfg(feature = "debian")]
 impl crate::dependencies::debian::IntoDebianDependency for MavenArtifactDependency {
     fn try_into_debian_dependency(
         &self,
         apt: &crate::debian::apt::AptManager,
     ) -> std::option::Option<std::vec::Vec<crate::dependencies::debian::DebianDependency>> {
-        let group_id = self.group_id.replace(".", "/");
-        let kind = self.kind.clone().unwrap_or_default().to_string();
-        let (path, regex) = if let Some(version) = self.version.as_ref() {
-            (
-                std::path::Path::new("/usr/share/maven-repo")
-                    .join(group_id)
-                    .join(&self.artifact_id)
-                    .join(version)
-                    .join(format!("{}-{}.{}", self.artifact_id, version, kind)),
-                true,
-            )
-        } else {
-            (
-                std::path::Path::new("/usr/share/maven-repo")
-                    .join(regex::escape(&group_id))
-                    .join(regex::escape(&self.artifact_id))
-                    .join(".*")
-                    .join(format!(
-                        "{}-.*\\.{}",
-                        regex::escape(&self.artifact_id),
-                        kind
-                    )),
-                false,
-            )
-        };
+        let (path, regex) = self.debian_path();
 
         let names = apt
-            .get_packages_for_paths(vec![path.to_str().unwrap()], regex, false)
+            .get_packages_for_paths(vec![path.as_str()], regex, false)
             .unwrap();
         if names.is_empty() {
             return None;
@@ -2897,6 +2898,33 @@ impl ToDependency for buildlog_consultant::problems::common::MissingXfceDependen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn test_maven_artifact_debian_path() {
+        let path = |artifact: &str| {
+            artifact
+                .parse::<MavenArtifactDependency>()
+                .unwrap()
+                .debian_path()
+        };
+        assert_eq!(
+            path("org.jetbrains.kotlin:kotlin-stdlib:${version.kotlin}"),
+            (
+                "/usr/share/maven-repo/org/jetbrains/kotlin/kotlin-stdlib/${version.kotlin}/kotlin-stdlib-${version.kotlin}.jar"
+                    .to_string(),
+                false
+            )
+        );
+
+        let (pattern, regex) = path("commons-io:commons-io");
+        assert!(regex);
+        let pattern = regex::Regex::new(&pattern).unwrap();
+        assert!(pattern
+            .is_match("/usr/share/maven-repo/commons-io/commons-io/2.18.0/commons-io-2.18.0.jar"));
+        assert!(!pattern
+            .is_match("/usr/share/maven-repo/commons-io/commons-io/2.18.0/commons-io-2.18.0.pom"));
+    }
 
     #[test]
     fn test_unknown_binary_does_not_map() {
